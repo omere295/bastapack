@@ -9,6 +9,7 @@ import { todayIL, addDays, weekday, isDeliveryDay, isOpenDay, nextDeliveryDay, d
 import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, formatShekel as nis, parseAmount, round2 } from "./lib/money.js";
 import { buildCsv } from "./lib/csv.js";
 import { metres, firstRouteDay, routeLocked, deliveryBlock, routeLegs } from "./lib/route.js";
+import { imagesToPdf, sha256Hex, canonicalJson } from "./lib/pdf.js";
 
 const DEMO = new URLSearchParams(location.search).has("demo");
 const B = DEMO ? new DemoBackend() : new SupabaseBackend({ url: SUPABASE_URL, key: SUPABASE_PUBLISHABLE_KEY, logins: LOGINS });
@@ -520,6 +521,7 @@ const km = (m) => fmt(m / 1000, 1) + " ק״מ";
 /** The drive into a stop, shown between the bubbles like a flight leg. */
 const legRow = (leg, label) => leg ? '<div class="leg" aria-label="נסיעה"><span class="legline" aria-hidden="true"></span><span class="num">' + (label ? esc(label) + " · " : "") + mins(leg.seconds) + " דק׳ · " + km(leg.meters) + "</span></div>" : "";
 const telOf = (p) => String(p || "").replace(/[^\d+]/g, "");
+const PHONE_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>';
 const progressAsked = new Set();
 
 function renderDeliver() {
@@ -578,7 +580,7 @@ function renderDeliver() {
       (dl ? '<span class="chip ok num">נמסר ' + hhmm(dl.delivered_at) + "</span>" + (isAdmin() ? '<button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button>' : "")
         : (isPacked(o) ? '<button class="btn small sea" data-act="dlv:' + o.id + '">נמסר ✓</button>' : '<span class="chip warn">לא ארוזה</span>')) +
       (dl ? "" : '<a class="btn small" href="' + esc(nav) + '" target="_blank" rel="noopener">Waze</a>') +
-      (dl || !telOf(phone) ? "" : '<a class="btn small" href="tel:' + esc(telOf(phone)) + '" aria-label="חיוג ל' + esc(oName(o)) + '">חיוג</a>') +
+      (dl || !telOf(phone) ? "" : '<a class="btn small icon" href="tel:' + esc(telOf(phone)) + '" aria-label="חיוג ל' + esc(oName(o)) + '" title="חיוג">' + PHONE_ICON + "</a>") +
       (canOrder && r ? '<button class="drag" data-drag="' + o.id + '" data-day="' + day + '" aria-label="גרירה לשינוי הסדר" title="גרירה לשינוי הסדר">⋮⋮</button>' : "") + "</div></div>";
   });
   if (endLabel) h += legRow(legs.end, "") + '<div class="stop start"><span class="n">' + (endMode === "shop" ? "⌂" : "◎") + "</span><div><b>" + esc(endLabel) + "</b></div><span></span></div>";
@@ -657,8 +659,12 @@ async function openProof(id) {
   for (const k of ["signature_path", "photo_path"]) if (d && d[k]) { try { m.urls[k] = await B.fileUrl(d[k]); } catch { m.urls[k] = null; } }
   if (ui.modal === m) render();
 }
+/** An order from the live list or from a loaded history list (past days). */
+function findOrder(id) {
+  return byId(id) || Object.values(ui.hist || {}).flatMap((st) => st.orders || []).find((o) => o.id === id) || null;
+}
 function renderProofModal(m) {
-  const o = byId(m.id) || {}, d = delivered(m.id);
+  const o = findOrder(m.id) || {}, d = delivered(m.id);
   if (!d) return '<h3 id="m-title">אין מסירה</h3><div class="mact"><button class="btn" data-act="m-close">סגירה</button></div>';
   const kept = Date.parse(d.files_until) > Date.now();
   return '<h3 id="m-title">פרטי מסירה · ' + esc(o.number ? oName(o) : "") + "</h3>" +
@@ -669,8 +675,123 @@ function renderProofModal(m) {
     (d.signature_path ? (m.urls.signature_path ? '<img class="proofimg sigimg" src="' + esc(m.urls.signature_path) + '" alt="חתימה">' : '<p class="muted">טוען חתימה…</p>') : "") +
     (d.photo_path ? (m.urls.photo_path ? '<img class="proofimg" src="' + esc(m.urls.photo_path) + '" alt="תמונת החבילה">' : '<p class="muted">טוען תמונה…</p>') : "") +
     (!d.signature_path && !d.photo_path ? '<p class="muted">' + (kept ? "לא צורפו חתימה או תמונה." : "החתימה והתמונה נמחקו אחרי 5 ימים.") + "</p>" : "") +
-    '<div class="mact"><button class="btn danger" data-act="m-undeliver">ביטול סימון מסירה</button><button class="btn" data-act="m-close">סגירה</button></div>';
+    (m.err ? '<div class="msg bad">' + esc(m.err) + "</div>" : "") +
+    '<div class="mact"><button class="btn sea" data-act="m-proof-pdf" ' + (m.making ? "disabled" : "") + ">" + (m.making ? "מכין PDF…" : "שיתוף") + '</button><button class="btn danger" data-act="m-undeliver">ביטול סימון מסירה</button><button class="btn" data-act="m-close">סגירה</button></div>';
 }
+/* ---------- delivery certificate (PDF) ---------- */
+// One document with everything recorded for a delivery: the order, the time stamped by the server, the phone's
+// location and distance from the address, the receiver's name, signature and photo, and SHA-256 fingerprints
+// of the files and of the record, so a later copy can be checked against the originals.
+const fullTime = (t) => new Intl.DateTimeFormat("he-IL", { timeZone: TZ, dateStyle: "full", timeStyle: "medium" }).format(new Date(t));
+async function proofPdf(id) {
+  const o = findOrder(id), d = delivered(id);
+  if (!o || !d) throw new Error("פרטי ההזמנה לא נמצאו. פתחו את ההזמנה ונסו שוב.");
+  const c = o.kind === "business" ? client(o.client_id) : null;
+  const files = {};
+  for (const [k, label] of [["signature_path", "חתימה"], ["photo_path", "תמונת החבילה"]]) {
+    if (!d[k]) continue;
+    const res = await fetch(await B.fileUrl(d[k]));
+    if (!res.ok) throw new Error("לא הצלחתי לטעון את " + label);
+    const blob = await res.blob();
+    files[k] = { blob, label, hash: await sha256Hex(await blob.arrayBuffer()), name: d[k].split("/").pop() };
+  }
+  const record = await sha256Hex(canonicalJson(d));
+  const route = ui.routes[o.delivery_date], point = route && route.points ? route.points[o.id] : null;
+  const its = (o.order_items || []).filter((i) => !i.removed_at).sort((a, b) => a.position - b.position);
+  const made = new Date();
+  // ---- draw A4 pages (150 dpi) ----
+  const W = 1240, H = 1754, M = 96, font = getComputedStyle(document.body).fontFamily || "sans-serif";
+  if (document.fonts && document.fonts.ready) await document.fonts.ready;
+  const pages = [];
+  let cv, ctx, y;
+  const page = () => { cv = document.createElement("canvas"); cv.width = W; cv.height = H; ctx = cv.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.direction = "rtl"; ctx.textAlign = "right"; y = M; pages.push(cv); };
+  const fontOf = (size, w) => w + " " + size + "px " + font;
+  const lines = (t, width) => { const out = []; for (const para of String(t).split("\n")) { let cur = ""; for (const w of para.split(" ")) { const nx = cur ? cur + " " + w : w; if (ctx.measureText(nx).width > width && cur) { out.push(cur); cur = w; } else cur = nx; } out.push(cur); } return out; };
+  const room = (h) => { if (y + h > H - M - 40) page(); };
+  const text = (t, size = 24, weight = 400, color = "#111", ltr = false) => {
+    ctx.font = fontOf(size, weight); ctx.fillStyle = color;
+    for (const ln of lines(t, W - 2 * M)) { room(size * 1.5); if (ltr) { ctx.direction = "ltr"; ctx.textAlign = "right"; } ctx.fillText(ln, W - M, y + size); ctx.direction = "rtl"; y += size * 1.5; }
+  };
+  const row = (label, value, ltr = false) => {
+    ctx.font = fontOf(24, 700); const lw = ctx.measureText(label + ": ").width;
+    room(36); ctx.fillStyle = "#555"; ctx.fillText(label + ":", W - M, y + 24);
+    ctx.font = fontOf(24, 400); ctx.fillStyle = "#111";
+    const ls = lines(value, W - 2 * M - lw - 10);
+    ls.forEach((ln, i) => { if (i) room(36); if (ltr) { ctx.direction = "ltr"; ctx.textAlign = "right"; } ctx.fillText(ln, W - M - lw - 10, y + 24); ctx.direction = "rtl"; ctx.textAlign = "right"; y += 36; });
+  };
+  /** A label, then a long code (fingerprint, id) on its own line in a fixed-width font. */
+  const code = (label, value) => {
+    room(70); ctx.font = fontOf(22, 700); ctx.fillStyle = "#555"; ctx.fillText(label + ":", W - M, y + 22); y += 32;
+    ctx.font = "400 21px ui-monospace, Menlo, Consolas, monospace"; ctx.fillStyle = "#111"; ctx.direction = "ltr"; ctx.textAlign = "right";
+    ctx.fillText(value, W - M, y + 21); ctx.direction = "rtl"; y += 38;
+  };
+  const rule = () => { room(24); ctx.fillStyle = "#ccc"; ctx.fillRect(M, y + 10, W - 2 * M, 2); y += 28; };
+  const heading = (t) => { room(70); y += 12; text(t, 30, 700, "#0F2A33"); };
+  const image = async (blob, maxH) => {
+    const bm = await createImageBitmap(blob);
+    const k = Math.min((W - 2 * M) / bm.width, maxH / bm.height, 1.6), w = bm.width * k, h = bm.height * k;
+    room(h + 20);
+    ctx.strokeStyle = "#ccc"; ctx.lineWidth = 2; ctx.strokeRect(W - M - w - 1, y - 1, w + 2, h + 2);
+    ctx.drawImage(bm, W - M - w, y, w, h); y += h + 20;
+  };
+  page();
+  text("אישור מסירה", 44, 700, "#0F2A33");
+  text(setting("shop_name", "בסטה דגים") + " · " + setting("shop_address", "מקווה ישראל 22, תל אביב"), 24, 400, "#555");
+  rule();
+  heading("ההזמנה");
+  row("מספר הזמנה", (o.kind === "private" ? "#" : "") + o.number);
+  if (c) { row("לקוח", c.business_name + (c.legal_name ? " · " + c.legal_name : "") + (c.company_number ? " · ח.פ. " + c.company_number : "")); if (c.phone) row("טלפון", c.phone, true); }
+  else { row("לקוח", o.customer_name || ""); if (o.phone) row("טלפון", o.phone, true); }
+  row("כתובת מסירה", fullAddr(c ? c.address : o.address));
+  row("יום מסירה מתוכנן", dayParts(o.delivery_date).base);
+  if (its.length) row("פריטים", its.map((it) => it.name + " " + (it.confirmed ? amtText(it, it.final_amount) : amtText(it, orderedAmount(it) || 0))).join(" · "));
+  heading("המסירה");
+  row("שעת המסירה", fullTime(d.delivered_at));
+  row("שעון השרת (UTC)", new Date(d.delivered_at).toISOString(), true);
+  row("סומן על ידי", (d.actor === "admin" ? "מנהל" : "עובד") + " באפליקציית BastaPack");
+  if (d.receiver_name) row("שם המקבל", d.receiver_name);
+  if (d.lat != null) {
+    row("מיקום הטלפון", d.lat.toFixed(6) + ", " + d.lng.toFixed(6) + (d.accuracy_m != null ? " (±" + d.accuracy_m + " m)" : ""), true);
+    if (d.distance_m != null) row("מרחק מהכתובת", d.distance_m + " מ׳");
+    row("במפה", "https://www.google.com/maps?q=" + d.lat.toFixed(6) + "," + d.lng.toFixed(6), true);
+  } else row("מיקום הטלפון", "לא נמסר (סימון של מנהל בלי גישה למיקום)");
+  if (point) row("מיקום הכתובת במפה", point.lat.toFixed(6) + ", " + point.lng.toFixed(6), true);
+  if (files.signature_path) { heading("חתימת המקבל"); await image(files.signature_path.blob, 260); }
+  if (files.photo_path) { heading("תמונת החבילה במסירה"); await image(files.photo_path.blob, 820); }
+  heading("אימות");
+  text("שעת המסירה נרשמה בשרת ברגע הסימון. המיקום נמדד בטלפון של המוסר באותו רגע. התמונה והחתימה נשמרו בשרת כפי שצולמו, " +
+    "וטביעות האצבע (SHA-256) שלהן ושל רשומת המסירה מופיעות כאן: כל שינוי בקובץ או ברשומה ייתן טביעה אחרת.", 22, 400, "#333");
+  y += 6;
+  code("מזהה הזמנה", o.id);
+  for (const f of Object.values(files)) code("SHA-256 · " + f.label + " (" + f.name + ")", f.hash);
+  code("SHA-256 · רשומת המסירה", record);
+  row("המסמך הופק", fullTime(made));
+  // footers
+  pages.forEach((p, i) => { const g = p.getContext("2d"); g.direction = "rtl"; g.textAlign = "right"; g.font = fontOf(18, 400); g.fillStyle = "#777";
+    g.fillText("BastaPack · אישור מסירה " + (o.kind === "private" ? "#" : "") + o.number + " · עמוד " + (i + 1) + " מתוך " + pages.length, W - M, H - M / 2); });
+  const jpegs = await Promise.all(pages.map((p) => new Promise((res) => p.toBlob((b) => res(b), "image/jpeg", 0.92))));
+  const bytes = imagesToPdf(await Promise.all(jpegs.map(async (b) => ({ jpeg: new Uint8Array(await b.arrayBuffer()), width: W, height: H }))),
+    { title: "אישור מסירה " + o.number, subject: oName(o) + " · " + fullTime(d.delivered_at), created: made });
+  return new File([bytes], "delivery-" + String(o.number).replace(/[^\w-]/g, "") + ".pdf", { type: "application/pdf" });
+}
+/** Opens the phone's share sheet (WhatsApp, mail…) with the PDF, or downloads it where sharing files is not possible. */
+async function shareProof(m) {
+  if (!m || m.making) return;
+  m.making = true; m.err = null; render();
+  try {
+    const file = await proofPdf(m.id);
+    ui.lastPdf = file; // kept for the tests and for a second share
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: file.name }); }
+      catch (e) { if (e && e.name !== "AbortError") throw e; }
+    } else {
+      const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }
+  } catch (e) { m.err = e.message || "יצירת ה-PDF נכשלה"; }
+  m.making = false; if (ui.modal === m) render();
+}
+
 /** Signature pad: draws with finger or mouse; kept as an image so a re-render does not wipe it. */
 function setupSignature() {
   const m = ui.modal, cv = document.getElementById("sig");
@@ -1109,6 +1230,7 @@ document.addEventListener("click", (e) => {
     case "proof": openProof(b); break;
     case "sig-clear": if (ui.modal) { ui.modal.sig = null; ui.modal.receiver = gv("d-recv"); render(); } break;
     case "m-deliver": submitDelivery(); break;
+    case "m-proof-pdf": shareProof(ui.modal); break;
     case "m-undeliver": { const id = ui.modal.id, o = byId(id); openConfirm({ title: "ביטול סימון מסירה", body: "ההזמנה תחזור למסלול כלא נמסרה.", ok: "ביטול הסימון", danger: true,
       run: async () => { await act(() => B.rpc("unmark_delivered", { p_order: id }), { okToast: "הסימון בוטל" }); if (o) routeProgress(o.delivery_date); } }); break; }
     case "hol-add": { const d = gv("hol-d"); if (!d) { toast("בחרו תאריך"); break; } act(() => B.addHoliday(d, gv("hol-n")), { okToast: "נוסף" }); break; }

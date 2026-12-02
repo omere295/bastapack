@@ -64,3 +64,25 @@ test("when everything is delivered only the drive to the end is left", () => {
   assert.deepEqual(r.end, { seconds: 900, meters: 5000 });
   assert.equal(r.totals.stops, 0);
 });
+
+import { imagesToPdf, sha256Hex, canonicalJson } from "../web/lib/pdf.js";
+
+test("the delivery PDF is a valid PDF with one image per page and a correct cross-reference table", () => {
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]); // smallest JPEG markers; the structure is what is checked
+  const pdf = imagesToPdf([{ jpeg, width: 10, height: 20 }, { jpeg, width: 10, height: 20 }], { title: "אישור מסירה 981", created: new Date("2026-12-02T10:00:00Z") });
+  const text = new TextDecoder("latin1").decode(pdf);
+  assert.ok(text.startsWith("%PDF-1.4"));
+  assert.ok(text.trimEnd().endsWith("%%EOF"));
+  assert.equal((text.match(/\/Type \/Page /g) || []).length, 2);
+  assert.match(text, /\/Title <FEFF05D005D905E905D505E8/); // "אישור" in UTF-16
+  const xref = Number(text.match(/startxref\n(\d+)/)[1]);
+  assert.ok(text.slice(xref).startsWith("xref"), "startxref points at the table");
+  const offs = [...text.slice(xref).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]));
+  offs.forEach((o, i) => assert.ok(text.slice(o).startsWith(i + 1 + " 0 obj"), "object " + (i + 1) + " is where the table says"));
+});
+
+test("fingerprints: same record in any field order gives the same SHA-256", async () => {
+  assert.equal(canonicalJson({ b: 1, a: [2, { d: 3, c: null }] }), '{"a":[2,{"c":null,"d":3}],"b":1}');
+  assert.equal(await sha256Hex(canonicalJson({ x: 1, y: 2 })), await sha256Hex(canonicalJson({ y: 2, x: 1 })));
+  assert.equal(await sha256Hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+});

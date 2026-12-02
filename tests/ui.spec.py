@@ -134,7 +134,7 @@ with sync_playwright() as p:
     pg.mouse.up(); pg.wait_for_timeout(400)
     check(pg.locator(".stop:not(.start) b").first.inner_text() != first_after, "dragging a stop to the top moves it")
     check("סדר ידני" in pg.inner_text(".route-head") and pg.locator(".leg").count() >= 3, "manual order recalculates the drive times, shown between stops")
-    check(pg.locator(".stop[data-sid] a[href^='tel:']").count() >= 2, "each stop has a call button")
+    check(pg.locator(".stop[data-sid] a[href^='tel:'] svg").count() >= 2 and "חיוג" not in pg.inner_text(".stops"), "each stop has a phone-icon call button")
     # deliver one stop (admin: allowed from anywhere), with receiver, signature and photo
     btn = pg.locator(".stop[data-sid] button:has-text('נמסר ✓')").first
     sid = btn.locator("xpath=ancestor::div[@data-sid][1]").get_attribute("data-sid")
@@ -153,6 +153,10 @@ with sync_playwright() as p:
     check("מהמסירה האחרונה" in pg.inner_text(".stops"), "drive times are recalculated from the last delivery")
     stop.locator("text=פרטי מסירה").click(); pg.wait_for_timeout(300)
     check("שרית מהמטבח" in pg.inner_text(".modal") and pg.locator(".modal img.sigimg").count() == 1 and pg.locator(".modal img.proofimg").count() == 2, "admin sees receiver, signature and photo")
+    with pg.expect_download(timeout=15000) as dl: pg.click(".modal button:has-text('שיתוף')")
+    dl.value.save_as("/tmp/delivery.pdf")
+    data = open("/tmp/delivery.pdf", "rb").read()
+    check(data[:5] == b"%PDF-" and data.rstrip().endswith(b"%%EOF") and len(data) > 20000 and dl.value.suggested_filename.endswith(".pdf"), "שיתוף makes a PDF of the delivery (" + str(len(data)) + " bytes)")
     pg.click(".modal button:has-text('ביטול סימון מסירה')"); pg.click("#m-ok"); pg.wait_for_timeout(500)
     check("done" not in (pg.locator(".stop[data-sid='" + sid + "']").get_attribute("class") or ""), "admin can undo a delivery")
     pg.emulate_media(media="print"); pg.screenshot(path="/tmp/ui-print.png", full_page=True); pg.emulate_media(media="screen")

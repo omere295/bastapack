@@ -337,3 +337,4 @@ label.btn.photo { display: inline-flex; cursor: pointer; }
   .stop:not(.start) .stopact { grid-column: 1 / -1; justify-content: flex-start; }
   .stop:not(.start) .stopact .drag { margin-inline-start: auto; }
 }
+.btn.small.icon { min-width: 44px; padding: 6px; display: inline-flex; align-items: center; justify-content: center; }
