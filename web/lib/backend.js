@@ -82,7 +82,7 @@ export class SupabaseBackend {
   async loadAll(sinceDate) {
     const admin = this.role === "admin";
     const q = (t, s) => this._req("/rest/v1/" + t + s);
-    const [orders, products, clients, holidays, settings, prices, review, memory] = await Promise.all([
+    const [orders, products, clients, holidays, settings, prices, review, memory, deliveries] = await Promise.all([
       q("orders", "?select=*,order_items(*)&or=(delivery_date.gte." + sinceDate + ",status.eq.new)&order=delivery_date,number"),
       q("products", "?select=*&order=name"),
       this._all("/rest/v1/clients?select=*&order=business_name"),
@@ -91,8 +91,9 @@ export class SupabaseBackend {
       admin ? q("client_prices", "?select=*") : Promise.resolve([]),
       admin ? q("email_inbox", "?select=id,gmail_id,received_at,subject,problem,parsed&status=eq.review&order=received_at.desc") : Promise.resolve([]),
       admin ? q("assistant_memory", "?select=id,fact,client_id,taught_by,created_at,clients(business_name)&deleted_at=is.null&order=created_at") : Promise.resolve([]),
+      q("deliveries", "?select=*&delivered_at=gte." + sinceDate),
     ]);
-    return { orders, products, clients, holidays, settings, prices, review, memory };
+    return { orders, products, clients, holidays, settings, prices, review, memory, deliveries };
   }
 
   /** Reads every row of a list, 1000 at a time (the server returns at most 1000 per request). */
@@ -120,7 +121,24 @@ export class SupabaseBackend {
     return rows[0] || null;
   }
 
-  /** Calls the route Edge Function: {action: "optimize" | "reorder", day, order?}. */
+  /** Uploads a delivery proof file (photo or signature) to the private "deliveries" bucket. */
+  async upload(path, blob, type) {
+    await this._fresh();
+    let res;
+    try {
+      res = await fetch(this.url + "/storage/v1/object/deliveries/" + path, { method: "POST",
+        headers: { apikey: this.key, Authorization: "Bearer " + this.session.access_token, "Content-Type": type, "x-upsert": "false" }, body: blob });
+    } catch { throw new Error("אין חיבור לאינטרנט. הקובץ לא עלה."); }
+    if (!res.ok) throw new Error("העלאת הקובץ נכשלה");
+  }
+
+  /** A link (valid one hour) to a delivery proof file. Only admins may open them. */
+  async fileUrl(path) {
+    const d = await this._req("/storage/v1/object/sign/deliveries/" + path, { method: "POST", body: { expiresIn: 3600 } });
+    return this.url + "/storage/v1" + d.signedURL;
+  }
+
+  /** Calls the route Edge Function: {action: "optimize" | "reorder" | "progress", day, order?}. */
   route(body) { return this._fn("route", body, "חישוב המסלול נכשל"); }
 
   async _fn(name, body, fallback) {

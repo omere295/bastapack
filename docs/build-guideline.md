@@ -101,7 +101,9 @@ New → Packed → Fired (Business only). Deleted orders go to Trash for 30 days
 - Shows the next delivery day by default, with a picker for other days. All non-pickup orders are included.
 - Google Maps optimized route from Mikve Israel St. 22, Tel Aviv. It ends back at the shop by default (admin setting).
 - Map plus numbered stops: name, address, phone, order number, item count, notes, packed status. Unpacked orders and unfound addresses are flagged.
-- Stops can be dragged to reorder.
+- Only an admin can change the order (drag handle, or automatic re-ordering). From 22:00 the day's deliveries are over: the page opens the next delivery day and today's order is locked (added 02/12/2026).
+- Each stop has Waze, a call button and DELIVERED. DELIVERED stamps the time and the phone's location; more than 300 m from the address (plus GPS accuracy, up to 200 m), only an admin can mark it. Optional receiver name, signature and photo, kept 5 days and shown to the admin ("פרטי מסירה"). An admin can undo a delivery.
+- The drive into each stop (time and km) is shown between the stops. After each delivery the drive from that stop to every stop still left, and the totals at the top, are recalculated (same order).
 - Export as an A4 PDF in Hebrew, with Waze / Google Maps links or QR codes per stop.
 
 ## WhatsApp assistant

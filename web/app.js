@@ -8,6 +8,7 @@ import { DemoBackend } from "./lib/demo-backend.js";
 import { todayIL, addDays, weekday, isDeliveryDay, isOpenDay, nextDeliveryDay, dayParts, dayLabel, upcomingOpenDays, TZ } from "./lib/days.js";
 import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, formatShekel as nis, parseAmount, round2 } from "./lib/money.js";
 import { buildCsv } from "./lib/csv.js";
+import { metres, firstRouteDay, routeLocked, deliveryBlock, routeLegs } from "./lib/route.js";
 
 const DEMO = new URLSearchParams(location.search).has("demo");
 const B = DEMO ? new DemoBackend() : new SupabaseBackend({ url: SUPABASE_URL, key: SUPABASE_PUBLISHABLE_KEY, logins: LOGINS });
@@ -72,6 +73,7 @@ function index(data) {
   for (const r of data.prices) (data.priceMap[r.client_id] ||= {})[r.product_id] = Number(r.price);
   data.listPrices = {};
   for (const p of data.products) if (p.catalog === "business" && p.list_price != null) data.listPrices[p.id] = Number(p.list_price);
+  data.deliv = Object.fromEntries((data.deliveries || []).map((d) => [d.order_id, d]));
   return data;
 }
 let loading = null;
@@ -183,6 +185,7 @@ const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke-width="3.2" stroke-li
 const CHEV = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
 
 function render() {
+  if (drag) return; // a stop is being dragged: redraw when it is dropped
   const active = document.activeElement;
   const keepFocus = active && active.id && !ui.focusId ? active.id : null;
   const keepSel = keepFocus && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
@@ -209,6 +212,7 @@ function render() {
   ui.focusId = null;
   if (ui.scrollTo) { const el = document.getElementById("card-" + ui.scrollTo); if (el) setTimeout(() => el.scrollIntoView({ block: "start", behavior: reduced() ? "auto" : "smooth" }), 120); ui.scrollTo = null; }
   ui.flash = null; ui.opening = null; ui.shake = null;
+  setupSignature();
 }
 
 function renderLogin() {
@@ -345,9 +349,10 @@ function renderHistCard(o) {
   let h = '<article class="card hcard ' + (open ? "open" : "") + (o.status === "new" ? "" : " packed") + '" id="hcard-' + o.id + '"><div class="ch nosel"><button class="info" data-act="htoggle:' + o.id + '" aria-expanded="' + open + '"><span class="l1">' +
     '<span class="onum num">' + (o.kind === "private" ? "#" : "") + esc(o.number) + '</span><span class="oname">' + esc(c ? c.business_name : o.customer_name) + "</span>" +
     '<span class="chip ' + (o.status === "new" ? "warn" : "ok") + '">' + (HIST_STATUS[o.status] || esc(o.status)) + "</span>" + (o.pickup ? '<span class="chip pick">איסוף עצמי</span>' : "") +
-    (o.morning_doc_number ? '<span class="chip sea num">מורנינג #' + esc(o.morning_doc_number) + "</span>" : "") + '</span><span class="l2"><span>' + its.length + " פריטים</span></span></button></div>";
+    (o.morning_doc_number ? '<span class="chip sea num">מורנינג #' + esc(o.morning_doc_number) + "</span>" : "") + deliveredChip(o) + '</span><span class="l2"><span>' + its.length + " פריטים</span></span></button></div>";
   if (open) h += '<div class="hitems">' + its.map((it) => '<div class="hitem"><span>' + esc(it.name) + (it.note ? ' <span class="muted">(' + esc(it.note) + ")</span>" : "") + '</span><span class="num">' +
     (it.added_during_packing ? "נוסף באריזה" : it.unit === "kg" && it.ordered_kg == null && it.ordered_count ? "הוזמנו " + fmt(Number(it.ordered_count)) + " יח׳" : "הוזמן " + amtText(it, orderedAmount(it) || 0)) + (it.confirmed ? " · נארז " + amtText(it, it.final_amount) : "") + "</span></div>").join("") + "</div>";
+  if (open && isAdmin() && delivered(o.id)) h += '<div class="rowform hproof"><button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button></div>';
   return h + "</article>";
 }
 
@@ -361,13 +366,13 @@ function renderCard(o) {
   if (o.kind === "private") {
     l1 = '<span class="onum num">#' + esc(o.number) + '</span><span class="oname">' + esc(o.customer_name) + "</span>" +
       (o.pickup ? '<span class="chip pick">איסוף עצמי</span>' : "") + (o.time_window ? '<span class="chip num">' + esc(o.time_window) + "</span>" : "") +
-      (o.source === "manual" ? '<span class="chip">ידני</span>' : "");
+      (o.source === "manual" ? '<span class="chip">ידני</span>' : "") + deliveredChip(o);
     l2 = '<span class="ph num">' + esc(o.phone) + "</span>" + (o.pickup ? "" : "<span>" + esc(fullAddr(o.address)) + "</span>");
   } else {
     const c = client(o.client_id);
     l1 = '<span class="onum num">' + esc(o.number) + '</span><span class="oname">' + esc(c.business_name) + "</span>" +
       (o.pickup ? '<span class="chip pick">איסוף עצמי</span>' : "") +
-      (isFired(o) ? '<span class="chip sea num">הופקה · מורנינג #' + esc(o.morning_doc_number) + "</span>" : "");
+      (isFired(o) ? '<span class="chip sea num">הופקה · מורנינג #' + esc(o.morning_doc_number) + "</span>" : "") + deliveredChip(o);
     l2 = (c.contact_name ? "<span>" + esc(c.contact_name) + "</span>" : "") + '<span class="ph num">' + esc(c.phone || "") + "</span>" + (o.pickup ? "" : "<span>" + esc(fullAddr(c.address)) + "</span>");
     if (c.legal_name || c.company_number) l3 = '<span class="l3 num">' + esc(c.legal_name || "") + (c.company_number ? " · ח.פ. " + esc(c.company_number) : "") + "</span>";
   }
@@ -431,6 +436,7 @@ function renderBody(o) {
     else { const bt = bizTotal(o); h += '<span class="total num">סה״כ ' + (isPacked(o) ? "" : "משוער") + ": <b>" + nis(bt.total) + "</b>" + (bt.missing.length ? " (חסרים מחירים)" : "") + "</span>"; }
     if (!locked) h += '<button class="btn small" data-act="details:' + o.id + '">פרטי הזמנה</button><button class="btn small" data-act="del:' + o.id + '" style="color:var(--danger)">מחיקה</button>';
     if (o.kind === "business" && !locked) h += '<button class="btn small sea" data-act="fire:' + o.id + '">FIRE</button>';
+    if (delivered(o.id)) h += '<button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button>';
   }
   h += "</div>";
   if (locked) h += '<div class="msg info">ההזמנה הופקה כתעודת משלוח במורנינג ולכן נעולה. תיקונים נעשים במורנינג.</div>';
@@ -446,8 +452,17 @@ function renderBulk() {
     '<button class="btn small danger" data-act="bulkdel" ' + (sel.length ? "" : "disabled") + ">מחיקה</button></div></div>";
 }
 
+/* ---------- deliveries ---------- */
+// The hour in Israel. The demo (and its tests) can pin it with ?hour=.
+const HOUR_PIN = DEMO ? Number(new URLSearchParams(location.search).get("hour")) : NaN;
+const hourIL = () => (Number.isFinite(HOUR_PIN) && new URLSearchParams(location.search).has("hour") ? HOUR_PIN : Number(new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", hourCycle: "h23" }).format(new Date())));
+const delivered = (id) => (D.deliv || {})[id] || null;
+const hhmm = (t) => new Intl.DateTimeFormat("he-IL", { timeZone: TZ, hour: "2-digit", minute: "2-digit" }).format(new Date(t));
+const deliveredChip = (o) => { const d = delivered(o.id); return d ? '<span class="chip ok num">נמסר ' + hhmm(d.delivered_at) + "</span>" : ""; };
+
+/** Days with deliveries, from today (from 22:00, from tomorrow: today's deliveries are over). */
 function deliverDays() {
-  const t = TODAY();
+  const t = firstRouteDay(TODAY(), hourIL(), addDays);
   return [...new Set(live().filter((o) => !o.pickup && o.delivery_date >= t && isDeliveryDay(o.delivery_date)).map((o) => o.delivery_date))].sort();
 }
 async function loadRoute(day, force) {
@@ -459,18 +474,13 @@ async function loadRoute(day, force) {
 async function routeCall(day, body, okToast) {
   ui.routeBusy = true; render();
   try { ui.routes[day] = await B.route({ ...body, day }); if (okToast) toast(okToast); }
-  catch (e) { toast(e.message); }
+  catch (e) { toast(e.message); await loadRoute(day, true); }
   finally { ui.routeBusy = false; render(); }
 }
-let reorderTimer = null;
-function moveStop(day, id, dir) {
-  const r = ui.routes[day]; if (!r) return;
-  const ids = deliverStops(day).map((o) => o.id);
-  const i = ids.indexOf(id), j = i + dir; if (i < 0 || j < 0 || j >= ids.length) return;
-  [ids[i], ids[j]] = [ids[j], ids[i]];
-  r.stop_ids = ids; r.legs = []; r.optimized = false; render();
-  clearTimeout(reorderTimer);
-  reorderTimer = setTimeout(() => routeCall(day, { action: "reorder", order: ids }), 1500);
+/** Recalculates the drive from the last delivery to the stops still left (any staff; the order does not change). */
+async function routeProgress(day) {
+  try { const r = await B.route({ action: "progress", day }); if (r) ui.routes[day] = r; } catch { /* the page still works without the drive times */ }
+  render();
 }
 /** Stops in route order; orders that arrived after the route was made go at the end. */
 function deliverStops(day) {
@@ -506,6 +516,11 @@ function mapLinks(day, stops, r, endMode) {
 }
 const mins = (s) => Math.max(1, Math.round(s / 60));
 const hm = (s) => { const m = Math.round(s / 60); return m >= 60 ? Math.floor(m / 60) + " ש׳ " + (m % 60) + " דק׳" : m + " דק׳"; };
+const km = (m) => fmt(m / 1000, 1) + " ק״מ";
+/** The drive into a stop, shown between the bubbles like a flight leg. */
+const legRow = (leg, label) => leg ? '<div class="leg" aria-label="נסיעה"><span class="legline" aria-hidden="true"></span><span class="num">' + (label ? esc(label) + " · " : "") + mins(leg.seconds) + " דק׳ · " + km(leg.meters) + "</span></div>" : "";
+const telOf = (p) => String(p || "").replace(/[^\d+]/g, "");
+const progressAsked = new Set();
 
 function renderDeliver() {
   const days = deliverDays();
@@ -521,41 +536,190 @@ function renderDeliver() {
   const unpacked = stops.filter((o) => !isPacked(o)).length;
   const endMode = r ? r.end_mode : setting("route_end", "shop");
   const endLabel = endMode === "shop" ? "חזרה לחנות" : endMode === "custom" ? "סיום: " + ((r && r.end_label) || setting("route_end_address", "")) : null;
-  // Drive times only match while the stops are exactly the ones the route was made for.
   const here = new Set(stops.map((o) => o.id));
   const gone = r ? r.stop_ids.filter((id) => !here.has(id)).length : 0;
-  const placed = r ? r.stop_ids.length - (r.unfound || []).length : 0;
-  const legsOk = r && r.legs && r.legs.length && !fresh.length && !gone;
-  const maps = mapLinks(day, stops, r, endMode);
+  const done = new Set(stops.filter((o) => delivered(o.id)).map((o) => o.id));
+  const legs = routeLegs(stops.map((o) => o.id), done, r);
+  // deliveries happened but the drive from the last one was not worked out yet (e.g. marked on another phone)
+  if (legs.stale && r && !progressAsked.has(day + ":" + done.size)) { progressAsked.add(day + ":" + done.size); routeProgress(day); }
+  const locked = routeLocked(day, TODAY(), hourIL());
+  const canOrder = isAdmin() && !locked;
+  const maps = mapLinks(day, stops.filter((o) => !done.has(o.id)), r, endMode);
+  const head = done.size
+    ? "נמסרו " + done.size + " מתוך " + stops.length + (legs.totals ? " · נותרו " + legs.totals.stops + " עצירות · " + hm(legs.totals.seconds) + " · " + km(legs.totals.meters) : "")
+    : stops.length + " עצירות" + (legs.totals ? " · " + hm(legs.totals.seconds) + " נסיעה · " + km(legs.totals.meters) : "");
   h += '<div class="panel route-head"><div class="print-only"><img src="logo-white.png" alt="" class="print-logo"></div>' +
-    '<h2 class="num">' + esc(dayLabel(day)) + " · " + stops.length + " עצירות" + (legsOk ? " · " + hm(r.total_seconds) + " נסיעה · " + fmt(r.total_meters / 1000, 1) + " ק״מ" : "") + "</h2>" +
-    '<div class="rowform no-print"><button class="btn small sea" data-act="route-opt:' + day + '" ' + (ui.routeBusy ? "disabled" : "") + ">" + (ui.routeBusy ? "מחשב מסלול…" : r ? "סידור מסלול מחדש" : "סידור מסלול אוטומטי") + '</button><button class="btn small" data-act="route-pdf" ' + (stops.length ? "" : "disabled") + ">ייצוא PDF</button>" +
+    '<h2 class="num">' + esc(dayLabel(day)) + " · " + head + "</h2>" +
+    '<div class="rowform no-print">' +
+    (canOrder ? '<button class="btn small sea" data-act="route-opt:' + day + '" ' + (ui.routeBusy ? "disabled" : "") + ">" + (ui.routeBusy ? "מחשב מסלול…" : r ? "סידור מסלול מחדש" : "סידור מסלול אוטומטי") + "</button>" : "") +
+    '<button class="btn small" data-act="route-pdf" ' + (stops.length ? "" : "disabled") + ">ייצוא PDF</button>" +
     maps.map((u, k) => '<a class="btn small" href="' + esc(u) + '" target="_blank" rel="noopener">' + (maps.length > 1 ? "מפה " + (k + 1) + "/" + maps.length : "פתיחה במפות Google") + "</a>").join("") + "</div>" +
     (maps.length > 1 ? '<p class="stamp no-print">Google Maps מקבל עד ' + MAP_STOPS + " עצירות בכל פעם, לכן המסלול מחולק ל-" + maps.length + " חלקים. כל חלק מתחיל איפה שהקודם נגמר.</p>" : "") +
-    (r ? '<p class="stamp no-print">' + (r.optimized ? "מסלול מהיר ביותר לפי Google" : "סדר ידני") + " · עודכן " + esc(new Intl.DateTimeFormat("he-IL", { timeZone: TZ, hour: "2-digit", minute: "2-digit" }).format(new Date(r.computed_at))) + "</p>" : '<p class="no-print">לחצו על "סידור מסלול אוטומטי" כדי לקבל את הסדר המהיר ביותר מהחנות.</p>') +
-    (fresh.length || gone ? '<div class="msg info no-print">' + (fresh.length ? fresh.length + " הזמנות נוספו" : "") + (fresh.length && gone ? " ו-" : "") + (gone ? gone + " הזמנות הוסרו או שונו" : "") + " אחרי חישוב המסלול. לחצו \"סידור מסלול מחדש\".</div>" : "") +
+    (r ? '<p class="stamp no-print">' + (r.optimized ? "מסלול מהיר ביותר לפי Google" : "סדר ידני") + " · עודכן " + esc(hhmm(r.computed_at)) + (locked ? " · נעול לשינויים" : canOrder && stops.length > 1 ? " · לשינוי הסדר גוררים את ⋮⋮" : "") + "</p>"
+      : '<p class="no-print">' + (isAdmin() ? 'לחצו על "סידור מסלול אוטומטי" כדי לקבל את הסדר המהיר ביותר מהחנות.' : "המנהל עוד לא סידר את המסלול.") + "</p>") +
+    (canOrder && (fresh.length || gone) ? '<div class="msg info no-print">' + (fresh.length ? fresh.length + " הזמנות נוספו" : "") + (fresh.length && gone ? " ו-" : "") + (gone ? gone + " הזמנות הוסרו או שונו" : "") + " אחרי חישוב המסלול. לחצו \"סידור מסלול מחדש\".</div>" : "") +
     (unfound.size ? '<div class="msg bad">' + unfound.size + ' כתובות לא נמצאו במפה. תקנו אותן ב"פרטי הזמנה" ואז חשבו מחדש.</div>' : "") +
     (unpacked ? '<div class="msg bad num no-print">' + unpacked + " הזמנות עדיין לא ארוזות</div>" : '<div class="msg good no-print">כל ההזמנות ארוזות</div>') + "</div>";
   h += '<div class="stops"><div class="stop start"><span class="n">⌂</span><div><b>יציאה</b><div class="imeta">' + esc(setting("shop_address", "מקווה ישראל 22, תל אביב")) + "</div></div><span></span></div>";
   stops.forEach((o, i) => {
     const c = o.kind === "business" ? client(o.client_id) : null;
     const pt = r && r.points ? r.points[o.id] : null;
-    const leg = legsOk && i < placed ? r.legs[i] : null;
+    const dl = delivered(o.id);
     const nav = pt ? "https://waze.com/ul?ll=" + pt.lat + "," + pt.lng + "&navigate=yes" : "https://waze.com/ul?q=" + encodeURIComponent(fullAddr(c ? c.address : o.address)) + "&navigate=yes";
+    const phone = c ? c.phone : o.phone;
     const notes = items(o).filter((it) => it.note).length;
-    h += '<div class="stop' + (unfound.has(o.id) ? " bad" : "") + '"><span class="n num">' + (i + 1) + '</span><div style="min-width:0">' +
-      (leg ? '<div class="stamp num">' + mins(leg.seconds) + " דק׳ מהעצירה הקודמת</div>" : "") +
+    if (!dl) h += legRow(legs.into[o.id], legs.fromDelivery === o.id ? "מהמסירה האחרונה" : i === 0 && !done.size ? "מהחנות" : "");
+    h += '<div class="stop' + (unfound.has(o.id) ? " bad" : "") + (dl ? " done" : "") + '" data-sid="' + o.id + '"><span class="n num">' + (dl ? "✓" : i + 1) + '</span><div style="min-width:0">' +
       "<b>" + esc(oName(o)) + '</b> <span class="onum num">' + (o.kind === "private" ? "#" : "") + esc(o.number) + "</span>" +
       '<div class="imeta">' + esc(fullAddr(c ? c.address : o.address)) + (unfound.has(o.id) ? ' <span class="chip warn">כתובת לא נמצאה</span>' : "") + "</div>" +
-      '<div class="imeta num">' + esc(c ? c.phone || "" : o.phone) + " · " + items(o).length + " פריטים" + (o.time_window ? " · " + esc(o.time_window) : "") + (notes ? " · " + notes + " הערות" : "") + "</div>" +
+      '<div class="imeta num">' + esc(phone || "") + " · " + items(o).length + " פריטים" + (o.time_window ? " · " + esc(o.time_window) : "") + (notes ? " · " + notes + " הערות" : "") + "</div>" +
       '<div class="print-only imeta">ניווט: ' + esc(nav) + "</div></div>" +
-      '<div class="stopact no-print">' + (isPacked(o) ? '<span class="chip ok">ארוזה</span>' : '<span class="chip warn">לא ארוזה</span>') +
-      '<a class="btn small" href="' + esc(nav) + '" target="_blank" rel="noopener">Waze</a>' +
-      (r ? '<span class="updown"><button class="ghost" data-act="mv:' + day + ":" + o.id + ':-1" aria-label="למעלה" ' + (i ? "" : "disabled") + '>▲</button><button class="ghost" data-act="mv:' + day + ":" + o.id + ':1" aria-label="למטה" ' + (i < stops.length - 1 ? "" : "disabled") + ">▼</button></span>" : "") + "</div></div>";
+      '<div class="stopact no-print">' +
+      (dl ? '<span class="chip ok num">נמסר ' + hhmm(dl.delivered_at) + "</span>" + (isAdmin() ? '<button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button>' : "")
+        : (isPacked(o) ? '<button class="btn small sea" data-act="dlv:' + o.id + '">נמסר ✓</button>' : '<span class="chip warn">לא ארוזה</span>')) +
+      (dl ? "" : '<a class="btn small" href="' + esc(nav) + '" target="_blank" rel="noopener">Waze</a>') +
+      (dl || !telOf(phone) ? "" : '<a class="btn small" href="tel:' + esc(telOf(phone)) + '" aria-label="חיוג ל' + esc(oName(o)) + '">חיוג</a>') +
+      (canOrder && r ? '<button class="drag" data-drag="' + o.id + '" data-day="' + day + '" aria-label="גרירה לשינוי הסדר" title="גרירה לשינוי הסדר">⋮⋮</button>' : "") + "</div></div>";
   });
-  if (endLabel) h += '<div class="stop start"><span class="n">' + (endMode === "shop" ? "⌂" : "◎") + "</span><div>" + (legsOk ? '<div class="stamp num">' + mins(r.legs[r.legs.length - 1].seconds) + " דק׳ מהעצירה האחרונה</div>" : "") + "<b>" + esc(endLabel) + "</b></div><span></span></div>";
+  if (endLabel) h += legRow(legs.end, "") + '<div class="stop start"><span class="n">' + (endMode === "shop" ? "⌂" : "◎") + "</span><div><b>" + esc(endLabel) + "</b></div><span></span></div>";
   return h + "</div>";
 }
+
+/* ---------- marking a delivery ---------- */
+function getPosition() {
+  return new Promise((res) => {
+    if (!navigator.geolocation) return res(null);
+    navigator.geolocation.getCurrentPosition((p) => res({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: Math.round(p.coords.accuracy || 0) }),
+      () => res(null), { enableHighAccuracy: true, timeout: 12000, maximumAge: 20000 });
+  });
+}
+function openDelivery(id) {
+  const o = byId(id); if (!o) return;
+  const m = { type: "deliver", id, day: o.delivery_date, pos: undefined, sig: null, photo: null, photoUrl: null, receiver: "" };
+  m.posPromise = getPosition().then((p) => { m.pos = p; if (ui.modal === m) render(); return p; });
+  ui.modal = m; render();
+}
+const routePoint = (o) => { const r = ui.routes[o.delivery_date]; return r && r.points ? r.points[o.id] || null : null; };
+function renderDeliveryModal(m) {
+  const o = byId(m.id);
+  const pt = routePoint(o);
+  const dist = m.pos && pt ? Math.round(metres(m.pos, pt)) : null;
+  const block = m.pos === undefined ? null : deliveryBlock({ admin: isAdmin(), pos: m.pos, point: pt });
+  return '<h3 id="m-title">מסירה · ' + esc(oName(o)) + ' <span class="onum num">' + (o.kind === "private" ? "#" : "") + esc(o.number) + "</span></h3>" +
+    '<p class="stamp num">' + (m.pos === undefined ? "מאתר מיקום…" : !m.pos ? "אין גישה למיקום" + (isAdmin() ? " (מנהל יכול לסמן בכל זאת)" : "") : dist == null ? "המיקום נמצא" : "במרחק " + dist + " מ׳ מהכתובת") + "</p>" +
+    (block ? '<div class="msg bad">' + esc(block) + "</div>" : "") +
+    '<p class="muted">הכול כאן רשות. התמונה והחתימה נשמרות 5 ימים.</p>' +
+    '<div class="field"><label for="d-recv">שם המקבל</label><input id="d-recv" value="' + esc(m.receiver || "") + '" autocomplete="off"></div>' +
+    '<div class="field"><label>חתימה</label><canvas id="sig" class="sig" aria-label="שטח חתימה"></canvas><button class="linkbtn" data-act="sig-clear">ניקוי חתימה</button></div>' +
+    '<div class="field"><label class="btn small photo" for="d-photo">' + (m.photo ? "החלפת תמונה" : "צילום החבילה") + '</label><input type="file" id="d-photo" accept="image/*" capture="environment" hidden>' +
+    (m.photoUrl ? '<img class="proofimg" src="' + esc(m.photoUrl) + '" alt="תמונת החבילה">' : "") + "</div>" +
+    (m.err ? '<div class="msg bad">' + esc(m.err) + "</div>" : "") +
+    '<div class="mact"><button class="btn sea" data-act="m-deliver" ' + (ui.busy || block ? "disabled" : "") + ">" + (ui.busy ? "שומר…" : "אישור מסירה") + '</button><button class="btn" data-act="m-close">ביטול</button></div>';
+}
+function dataUrlBlob(u) { const [h, b] = u.split(","); const bin = atob(b); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type: h.slice(5, h.indexOf(";")) }); }
+/** Photos are made smaller (longest side 1280 px, JPEG) before upload. */
+async function shrink(file) {
+  try {
+    const img = await createImageBitmap(file);
+    const k = Math.min(1, 1280 / Math.max(img.width, img.height));
+    const cv = document.createElement("canvas"); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+    cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+    return await new Promise((res) => cv.toBlob((b) => res(b || file), "image/jpeg", 0.8));
+  } catch { return file; }
+}
+async function submitDelivery() {
+  const m = ui.modal; if (!m || m.type !== "deliver" || ui.busy) return;
+  m.receiver = gv("d-recv"); m.err = null;
+  const o = byId(m.id);
+  ui.busy = true; render();
+  try {
+    const pos = m.pos === undefined ? await m.posPromise : m.pos;
+    const block = deliveryBlock({ admin: isAdmin(), pos, point: routePoint(o) });
+    if (block) throw new Error(block);
+    const stamp = Date.now();
+    let sig = null, photo = null;
+    if (m.sig) { sig = o.id + "/signature-" + stamp + ".png"; await B.upload(sig, dataUrlBlob(m.sig), "image/png"); }
+    if (m.photo) { photo = o.id + "/photo-" + stamp + ".jpg"; await B.upload(photo, await shrink(m.photo), "image/jpeg"); }
+    await B.rpc("mark_delivered", { p_order: o.id, p_lat: pos ? pos.lat : null, p_lng: pos ? pos.lng : null, p_accuracy: pos ? pos.accuracy : null,
+      p_receiver: m.receiver || null, p_signature: sig, p_photo: photo });
+    ui.modal = null; toast("נמסר ✓ · " + oName(o));
+    await reload();
+    ui.busy = false;
+    await routeProgress(o.delivery_date);
+    return;
+  } catch (e) { m.err = e.message; }
+  ui.busy = false; render();
+}
+async function openProof(id) {
+  const m = { type: "proof", id, urls: {} };
+  ui.modal = m; render();
+  const d = delivered(id);
+  for (const k of ["signature_path", "photo_path"]) if (d && d[k]) { try { m.urls[k] = await B.fileUrl(d[k]); } catch { m.urls[k] = null; } }
+  if (ui.modal === m) render();
+}
+function renderProofModal(m) {
+  const o = byId(m.id) || {}, d = delivered(m.id);
+  if (!d) return '<h3 id="m-title">אין מסירה</h3><div class="mact"><button class="btn" data-act="m-close">סגירה</button></div>';
+  const kept = Date.parse(d.files_until) > Date.now();
+  return '<h3 id="m-title">פרטי מסירה · ' + esc(o.number ? oName(o) : "") + "</h3>" +
+    '<p class="num">' + esc(new Intl.DateTimeFormat("he-IL", { timeZone: TZ, dateStyle: "short", timeStyle: "short" }).format(new Date(d.delivered_at))) + " · " + (d.actor === "admin" ? "מנהל" : "עובד") +
+    (d.distance_m != null ? " · " + d.distance_m + " מ׳ מהכתובת" : d.lat == null ? " · בלי מיקום" : "") + "</p>" +
+    (d.receiver_name ? "<p>מקבל: <b>" + esc(d.receiver_name) + "</b></p>" : "") +
+    (d.lat != null ? '<p><a href="https://www.google.com/maps?q=' + d.lat + "," + d.lng + '" target="_blank" rel="noopener">המיקום במפה</a></p>' : "") +
+    (d.signature_path ? (m.urls.signature_path ? '<img class="proofimg sigimg" src="' + esc(m.urls.signature_path) + '" alt="חתימה">' : '<p class="muted">טוען חתימה…</p>') : "") +
+    (d.photo_path ? (m.urls.photo_path ? '<img class="proofimg" src="' + esc(m.urls.photo_path) + '" alt="תמונת החבילה">' : '<p class="muted">טוען תמונה…</p>') : "") +
+    (!d.signature_path && !d.photo_path ? '<p class="muted">' + (kept ? "לא צורפו חתימה או תמונה." : "החתימה והתמונה נמחקו אחרי 5 ימים.") + "</p>" : "") +
+    '<div class="mact"><button class="btn danger" data-act="m-undeliver">ביטול סימון מסירה</button><button class="btn" data-act="m-close">סגירה</button></div>';
+}
+/** Signature pad: draws with finger or mouse; kept as an image so a re-render does not wipe it. */
+function setupSignature() {
+  const m = ui.modal, cv = document.getElementById("sig");
+  if (!m || m.type !== "deliver" || !cv) return;
+  const ratio = window.devicePixelRatio || 1, w = cv.clientWidth || 300, hgt = cv.clientHeight || 150;
+  cv.width = Math.round(w * ratio); cv.height = Math.round(hgt * ratio);
+  const ctx = cv.getContext("2d");
+  ctx.scale(ratio, ratio); ctx.lineWidth = 2.2; ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.strokeStyle = getComputedStyle(cv).color || "#000";
+  if (m.sig) { const img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0, w, hgt); img.src = m.sig; }
+  let last = null;
+  const at = (e) => { const b = cv.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
+  cv.onpointerdown = (e) => { e.preventDefault(); cv.setPointerCapture?.(e.pointerId); last = at(e); ctx.beginPath(); ctx.arc(last.x, last.y, 1, 0, 7); ctx.fill(); };
+  cv.onpointermove = (e) => { if (!last) return; e.preventDefault(); const p = at(e); ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke(); last = p; };
+  cv.onpointerup = cv.onpointercancel = () => { if (!last) return; last = null; m.sig = cv.toDataURL("image/png"); m.receiver = gv("d-recv"); };
+}
+
+/* ---------- dragging stops (admin) ---------- */
+let drag = null;
+document.addEventListener("pointerdown", (e) => {
+  const h = e.target.closest("[data-drag]"); if (!h || ui.busy || ui.routeBusy) return;
+  const el = h.closest(".stop"), list = el.parentElement;
+  e.preventDefault();
+  drag = { el, list, day: h.dataset.day, pid: e.pointerId };
+  h.setPointerCapture?.(e.pointerId);
+  list.classList.add("dragging"); el.classList.add("lifted");
+  list.querySelectorAll(".leg").forEach((x) => x.remove()); // drive times no longer match while moving
+});
+document.addEventListener("pointermove", (e) => {
+  if (!drag || e.pointerId !== drag.pid) return;
+  e.preventDefault();
+  const others = [...drag.list.querySelectorAll(".stop[data-sid]")].filter((x) => x !== drag.el);
+  const before = others.find((x) => { const b = x.getBoundingClientRect(); return e.clientY < b.top + b.height / 2; });
+  if (before) { if (drag.el.nextElementSibling !== before) drag.list.insertBefore(drag.el, before); }
+  else if (others.length && others[others.length - 1].nextElementSibling !== drag.el) others[others.length - 1].after(drag.el);
+  if (e.clientY < 80) window.scrollBy(0, -14); else if (e.clientY > window.innerHeight - 80) window.scrollBy(0, 14);
+}, { passive: false });
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.pid) return;
+  const { list, day } = drag; drag = null;
+  const ids = [...list.querySelectorAll(".stop[data-sid]")].map((x) => x.dataset.sid);
+  const r = ui.routes[day];
+  if (!r || ids.join() === deliverStops(day).map((o) => o.id).join()) { render(); return; }
+  r.stop_ids = ids.concat(r.stop_ids.filter((id) => !ids.includes(id))); r.legs = []; r.remaining = null; r.optimized = false;
+  render();
+  routeCall(day, { action: "reorder", order: ids }, "הסדר נשמר");
+}
+document.addEventListener("pointerup", endDrag);
+document.addEventListener("pointercancel", endDrag);
 
 function diffOrders() { return live().filter((o) => o.kind === "private" && isPacked(o) && orderDiff(o) !== 0).sort((a, b) => (a.delivery_date < b.delivery_date ? -1 : 1)); }
 function renderDiffs() {
@@ -613,7 +777,7 @@ function openFormFromEmail(rid) {
   render();
 }
 
-const ACTIONS = { email_imported: "נקלטה ממייל", email_updated: "עודכנה ממייל", packed: "סימן כארוזה", unpacked: "ביטל אריזה", weight_changed: "שינה משקל", item_added: "הוסיף פריט", item_removed: "הסיר פריט", pickup_on: "סימן איסוף עצמי", pickup_off: "ביטל איסוף עצמי", deleted: "מחק", restored: "שחזר", edited: "ערך פרטים", created: "יצר הזמנה", fired: "הפיק במורנינג" };
+const ACTIONS = { delivered: "סימן כנמסרה", undelivered: "ביטל סימון מסירה", email_imported: "נקלטה ממייל", email_updated: "עודכנה ממייל", packed: "סימן כארוזה", unpacked: "ביטל אריזה", weight_changed: "שינה משקל", item_added: "הוסיף פריט", item_removed: "הסיר פריט", pickup_on: "סימן איסוף עצמי", pickup_off: "ביטל איסוף עצמי", deleted: "מחק", restored: "שחזר", edited: "ערך פרטים", created: "יצר הזמנה", fired: "הפיק במורנינג" };
 const ACTORS = { employee: "עובד", admin: "מנהל", whatsapp: "וואטסאפ", system: "מערכת" };
 function renderLog() {
   let h = '<div class="panel"><h2>יומן פעולות</h2><p>בשלב זה יש כניסה משותפת לעובדים, לכן היומן מציין "עובד" או "מנהל".</p>';
@@ -736,7 +900,9 @@ function renderModal() {
       (catalog("business").length ? "" : '<p class="msg info">' + esc(NO_BIZ_PRODUCTS) + "</p>") +
       catalog("business").map((p) => { const v = m.fill && m.fill[p.id] != null ? m.fill[p.id] : (D.priceMap[m.cid] || {})[p.id]; return '<label for="cp-' + p.id + '">' + esc(prodLabel(p)) + " <span class=\"muted\">(" + (p.unit === "kg" ? "ק״ג" : "יח׳") + ')</span></label><input id="cp-' + p.id + '" data-cprice="' + p.id + '" inputmode="decimal" value="' + esc(v ?? "") + '" placeholder="' + (p.list_price != null ? "רגיל " + esc(String(Number(p.list_price))) : "—") + '">'; }).join("") +
       "</div>" + (m.err ? '<div class="err">' + esc(m.err) + "</div>" : "") + '<div class="mact"><button class="btn primary" data-act="m-prices">שמירה</button><button class="btn" data-act="m-close">ביטול</button></div>';
-  } else if (m.type === "form") h += renderOrderForm(m);
+  } else if (m.type === "deliver") h += renderDeliveryModal(m);
+  else if (m.type === "proof") h += renderProofModal(m);
+  else if (m.type === "form") h += renderOrderForm(m);
   return h + "</div></div>";
 }
 
@@ -939,7 +1105,12 @@ document.addEventListener("click", (e) => {
     case "dday": ui.deliverDay = b; render(); break;
     case "route-opt": routeCall(b, { action: "optimize" }, "המסלול סודר"); break;
     case "route-pdf": window.print(); break;
-    case "mv": { const parts = rest.split(":"); moveStop(parts[0], parts[1], Number(parts[2])); break; }
+    case "dlv": openDelivery(b); break;
+    case "proof": openProof(b); break;
+    case "sig-clear": if (ui.modal) { ui.modal.sig = null; ui.modal.receiver = gv("d-recv"); render(); } break;
+    case "m-deliver": submitDelivery(); break;
+    case "m-undeliver": { const id = ui.modal.id, o = byId(id); openConfirm({ title: "ביטול סימון מסירה", body: "ההזמנה תחזור למסלול כלא נמסרה.", ok: "ביטול הסימון", danger: true,
+      run: async () => { await act(() => B.rpc("unmark_delivered", { p_order: id }), { okToast: "הסימון בוטל" }); if (o) routeProgress(o.delivery_date); } }); break; }
     case "hol-add": { const d = gv("hol-d"); if (!d) { toast("בחרו תאריך"); break; } act(() => B.addHoliday(d, gv("hol-n")), { okToast: "נוסף" }); break; }
     case "hol-del": act(() => B.removeHoliday(rest), { okToast: "הוסר" }); break;
     case "route": act(() => B.setSetting("route_end", b), { okToast: "נשמר" }); break;
@@ -1024,6 +1195,11 @@ document.addEventListener("change", (e) => {
   if (el.dataset.addp) { (ui.adding[el.dataset.addp] ||= {}).p = el.value; render(); }
   if (el.dataset.row != null && ui.modal?.type === "form") { syncForm(); render(); }
   if (el.id === "f-client" && ui.modal && !ui.modal.id) { syncForm(); render(); }
+  if (el.id === "d-photo" && ui.modal?.type === "deliver" && el.files && el.files[0]) {
+    const m = ui.modal; m.receiver = gv("d-recv");
+    if (m.photoUrl) URL.revokeObjectURL(m.photoUrl);
+    m.photo = el.files[0]; m.photoUrl = URL.createObjectURL(m.photo); render();
+  }
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && ui.modal) { closeModal(); return; }

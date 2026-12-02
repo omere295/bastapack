@@ -1,6 +1,10 @@
-// Delivery route for one day. Called by the app (any staff login).
-//   {action: "optimize", day}          → find every address and put the stops in the quickest driving order
-//   {action: "reorder", day, order}    → keep the order staff chose and recalculate the drive times
+// Delivery route for one day. Called by the app.
+//   {action: "optimize", day}          → (admin) find every address and put the stops in the quickest driving order
+//   {action: "reorder", day, order}    → (admin) keep the order the admin chose and recalculate the drive times
+//   {action: "progress", day}          → (any staff, after a delivery) drive times from the last delivered stop to every
+//                                        stop still left, same order; saved in delivery_routes.remaining
+//   {action: "cleanup"}                → (pg_cron, x-cron-key) deletes delivery proof files older than 5 days
+// Optimize and reorder are refused for a day that is over: past days, and today from 22:00 (migration 0021).
 // Starts at the shop address (settings). Ends back at the shop, at the last stop, or at a custom address
 // (settings: route_end = shop | last_stop | custom, route_end_address).
 // Uses Google Geocoding (results cached) and Google Routes (computeRoutes). Secret: GOOGLE_MAPS_API_KEY.
@@ -144,9 +148,9 @@ async function orderSegment(pts: { p: P }[], from: P, idx: number[], to: P | nul
 // ---------- main ----------
 const addrQuery = (a: any) => a && a.street ? [String(a.street) + (a.building ? " " + a.building : ""), a.city || "תל אביב", "ישראל"].join(", ") : null;
 
-async function build(day: string, wanted: string[] | null) {
+/** Start and end of the day's route, from the settings. */
+async function ends() {
   if (!KEY) throw new UserError("מפתח Google Maps עוד לא הוגדר ב-Supabase");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new UserError("תאריך לא תקין");
   const settings = Object.fromEntries((await db("/rest/v1/settings?select=key,value")).map((s: any) => [s.key, s.value]));
   const endMode = ["last_stop", "custom"].includes(settings.route_end) ? settings.route_end : "shop";
   const shop = await geocode(String(settings.shop_address || "מקווה ישראל 22, תל אביב") + ", ישראל");
@@ -155,6 +159,14 @@ async function build(day: string, wanted: string[] | null) {
   if (endMode === "custom" && !endLabel) throw new UserError("בחרתם לסיים בכתובת אחרת אבל לא הוזנה כתובת. הוסיפו אותה בהגדרות.");
   const endP: P | null = endMode === "shop" ? shop : endMode === "custom" ? await geocode(endLabel + ", ישראל") : null;
   if (endMode === "custom" && !endP) throw new UserError("כתובת סיום המסלול לא נמצאה במפה: " + endLabel);
+  return { settings, endMode, shop, endLabel, endP };
+}
+
+async function build(day: string, wanted: string[] | null) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new UserError("תאריך לא תקין");
+  if ((await db("/rest/v1/rpc/route_locked", { method: "POST", body: JSON.stringify({ p_day: day }) })) === true)
+    throw new UserError("המסלול של היום הזה כבר נעול (יום שעבר, או היום אחרי 22:00), ולכן הסדר לא שונה.");
+  const { settings, endMode, shop, endLabel, endP } = await ends();
   const orders = await db("/rest/v1/orders?select=id,kind,address,clients(address)&deleted_at=is.null&pickup=is.false&delivery_date=eq." + day);
   const found: { id: string; p: P }[] = []; const unfound: string[] = [];
   for (const o of orders) {
@@ -189,16 +201,60 @@ async function build(day: string, wanted: string[] | null) {
     day, stop_ids: [...seq.map((i) => found[i].id), ...unfound], legs, unfound, end_mode: endMode, end_label: endLabel, optimized: !wanted,
     points: Object.fromEntries(found.map((f) => [f.id, f.p])),
     total_seconds: legs.reduce((s, l) => s + l.seconds, 0), total_meters: legs.reduce((s, l) => s + l.meters, 0), computed_at: new Date().toISOString(),
+    remaining: null,
   };
   await db("/rest/v1/delivery_routes?on_conflict=day", { method: "POST", body: JSON.stringify(row), headers: { Prefer: "resolution=merge-duplicates" } });
-  return row;
+  return (await progress(day)) || row;
+}
+
+/** After deliveries: the drive from the last delivered stop to each stop still left (same order), and the totals. */
+async function progress(day: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new UserError("תאריך לא תקין");
+  const [r] = await db("/rest/v1/delivery_routes?select=*&day=eq." + day);
+  if (!r) return null;
+  const done = await db("/rest/v1/deliveries?select=order_id,delivered_at,lat,lng,orders!inner(delivery_date)&orders.delivery_date=eq." + day + "&order=delivered_at.desc");
+  let remaining = null;
+  if (done.length) {
+    const live = new Set((await db("/rest/v1/orders?select=id&deleted_at=is.null&pickup=is.false&delivery_date=eq." + day)).map((o: any) => o.id));
+    const delivered = new Set(done.map((d: any) => d.order_id));
+    const ids = (r.stop_ids as string[]).filter((id) => live.has(id) && !delivered.has(id) && r.points?.[id]);
+    const last = done[0];
+    const from: P | null = r.points?.[last.order_id] || (last.lat != null ? { lat: last.lat, lng: last.lng } : null);
+    const { endP } = await ends();
+    const path = [...(from ? [from] : []), ...ids.map((id) => r.points[id] as P), ...(endP ? [endP] : [])];
+    const legs = from && path.length > 1 ? await legsFor(path) : [];
+    remaining = { after: last.order_id, ids, legs, total_seconds: legs.reduce((s, l) => s + l.seconds, 0), total_meters: legs.reduce((s, l) => s + l.meters, 0), computed_at: new Date().toISOString() };
+  }
+  await db("/rest/v1/delivery_routes?day=eq." + day, { method: "PATCH", body: JSON.stringify({ remaining }) });
+  return { ...r, remaining };
+}
+
+/** Deletes delivery proof files older than 5 days and clears them from the deliveries. */
+async function cleanup() {
+  const names: string[] = await db("/rest/v1/rpc/old_delivery_files", { method: "POST", body: "{}" });
+  if (!names.length) return { deleted: 0 };
+  const res = await fetch(SB_URL + "/storage/v1/object/deliveries", { method: "DELETE", headers: { apikey: SB_KEY, Authorization: "Bearer " + SB_KEY, "Content-Type": "application/json" }, body: JSON.stringify({ prefixes: names }) });
+  if (!res.ok) throw new Error("storage " + res.status + " " + (await res.text()));
+  const list = "(" + names.map((n) => '"' + n.replace(/"/g, "") + '"').join(",") + ")";
+  await db("/rest/v1/deliveries?signature_path=in." + encodeURIComponent(list), { method: "PATCH", body: JSON.stringify({ signature_path: null }) });
+  await db("/rest/v1/deliveries?photo_path=in." + encodeURIComponent(list), { method: "PATCH", body: JSON.stringify({ photo_path: null }) });
+  return { deleted: names.length };
 }
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  if (!["admin", "employee"].includes(roleOf(req))) return json({ error: "אין הרשאה" }, 403);
+  let b: any;
+  try { b = await req.json(); } catch { return json({ error: "בקשה לא תקינה" }, 400); }
+  const cronKey = req.headers.get("x-cron-key");
+  if (cronKey && b?.action === "cleanup") {
+    const ok = (await db("/rest/v1/rpc/check_cron_key", { method: "POST", body: JSON.stringify({ p_key: cronKey }) }).catch(() => false)) === true;
+    return ok ? json(await cleanup().catch((e) => ({ error: (e as Error).message }))) : json({ error: "אין הרשאה" }, 403);
+  }
+  const role = roleOf(req);
+  if (!["admin", "employee"].includes(role)) return json({ error: "אין הרשאה" }, 403);
   try {
-    const b = await req.json();
+    if (b.action === "progress") return json(await progress(String(b.day)));
+    if ((b.action === "optimize" || b.action === "reorder") && role !== "admin") return json({ error: "רק מנהל יכול לשנות את סדר המסלול" }, 403);
     if (b.action === "optimize") return json(await build(String(b.day), null));
     if (b.action === "reorder" && Array.isArray(b.order)) return json(await build(String(b.day), b.order.map(String)));
     return json({ error: "פעולה לא מוכרת" }, 400);

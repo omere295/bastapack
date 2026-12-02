@@ -3,6 +3,7 @@
 // Customers and restaurants here are invented.
 
 import { todayIL, nextDeliveryDay, addDays, weekday } from "./days.js";
+import { metres, deliveryBlock } from "./route.js";
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -82,7 +83,7 @@ export function demoSeed(today = todayIL()) {
       address: { city: "תל אביב-יפו", street: "בן יהודה", building: "120" }, delivery_fee: 30, total: 342,
       items: [{ name: "פילה סלמון נורווגי לפי משקל", count: 2, price: 155, kg: 1, note: "", option: "" }, { name: "פילה לברק טרי", count: 1, price: 52, kg: 0.22, note: "", option: "" }] } }];
   const memory = [{ id: "mem-1", fact: "למסעדת הנמל תמיד לנקות ולפלט את הדג", client_id: "c1", taught_by: "+972500000001", created_at: "2026-11-20T09:00:00Z", deleted_at: null }];
-  return { memory, review, orders, products: clone([...PRODUCTS, ...BIZ_PRODUCTS]), clients, prices, holidays: [], settings: [{ key: "route_end", value: "shop" }, { key: "shop_address", value: "מקווה ישראל 22, תל אביב" }], log: [], seq: { b: 1004, m: 501 } };
+  return { deliveries: [], files: {}, memory, review, orders, products: clone([...PRODUCTS, ...BIZ_PRODUCTS]), clients, prices, holidays: [], settings: [{ key: "route_end", value: "shop" }, { key: "shop_address", value: "מקווה ישראל 22, תל אביב" }], log: [], seq: { b: 1004, m: 501 } };
 }
 
 export class DemoBackend {
@@ -105,6 +106,7 @@ export class DemoBackend {
       products: this.db.products, clients: this.db.clients, holidays: this.db.holidays, settings: this.db.settings,
       prices: admin ? this.db.prices : [],
       review: admin ? this.db.review.filter((r) => r.status === "review") : [],
+      deliveries: this.db.deliveries,
       memory: admin ? this.db.memory.filter((m) => !m.deleted_at).map((m) => ({ ...m, clients: m.client_id ? { business_name: this.db.clients.find((c) => c.id === m.client_id)?.business_name } : null })) : [],
     });
   }
@@ -139,6 +141,29 @@ export class DemoBackend {
         if (it.unit === "unit" && !Number.isInteger(v)) fail("כמות צריכה להיות מספר שלם");
         if (it.confirmed && it.final_amount !== v) this._log("weight_changed", o, { item: it.name, from: it.final_amount, to: v });
         it.final_amount = v; it.confirmed = true; return null;
+      }
+      case "mark_delivered": { // same rules as mark_delivered in migration 0021
+        const o = this.db.orders.find((x) => x.id === a.p_order && !x.deleted_at);
+        if (!o) fail("ההזמנה לא נמצאה");
+        if (o.pickup) fail("זו הזמנה באיסוף עצמי");
+        if (o.status === "new") fail("ההזמנה עוד לא סומנה כארוזה");
+        if (this.db.deliveries.some((d) => d.order_id === o.id)) fail("ההזמנה כבר סומנה כנמסרה");
+        const pt = ((this.db.routes || {})[o.delivery_date] || {}).points?.[o.id];
+        const pos = a.p_lat != null && a.p_lng != null ? { lat: a.p_lat, lng: a.p_lng, accuracy: a.p_accuracy } : null;
+        const block = deliveryBlock({ admin: this.role === "admin", pos, point: pt });
+        if (block) fail(block);
+        const row = { order_id: o.id, delivered_at: new Date().toISOString(), actor: this.role, lat: a.p_lat ?? null, lng: a.p_lng ?? null, accuracy_m: a.p_accuracy ?? null,
+          distance_m: pos && pt ? Math.round(metres(pos, pt)) : null, receiver_name: (a.p_receiver || "").trim() || null, signature_path: a.p_signature || null,
+          photo_path: a.p_photo || null, files_until: new Date(Date.now() + 5 * 86400000).toISOString() };
+        this.db.deliveries.push(row); this._log("delivered", o, { distance_m: row.distance_m }); return clone(row);
+      }
+      case "unmark_delivered": {
+        this._admin();
+        const o = this.db.orders.find((x) => x.id === a.p_order);
+        const n = this.db.deliveries.length;
+        this.db.deliveries = this.db.deliveries.filter((d) => d.order_id !== a.p_order);
+        if (o && this.db.deliveries.length < n) this._log("undelivered", o);
+        return null;
       }
       case "pack_order": {
         const o = this._editable(a.p_order); if (o.status === "packed") return null;
@@ -215,7 +240,13 @@ export class DemoBackend {
     fail("פעולה לא מוכרת");
   }
   async loadRoute(day) { return (this.db.routes || {})[day] || null; }
+  async upload(path, blob) { this.db.files[path] = blob; }
+  async fileUrl(path) { this._admin(); const b = this.db.files[path]; if (!b) fail("הקובץ לא נמצא"); return URL.createObjectURL(b); }
   async route(body) {
+    if (body.action === "progress") return this._progress(body.day);
+    this._admin();
+    const today = todayIL();
+    if (body.day < today) fail("המסלול של היום הזה כבר נעול (יום שעבר, או היום אחרי 22:00), ולכן הסדר לא שונה.");
     const stops = this.db.orders.filter((o) => !o.deleted_at && !o.pickup && o.delivery_date === body.day);
     let ids = stops.map((o) => o.id);
     if (body.action === "reorder") { const pos = new Map(body.order.map((id, i) => [id, i])); ids.sort((a, b) => (pos.get(a) ?? 1e9) - (pos.get(b) ?? 1e9)); }
@@ -226,7 +257,19 @@ export class DemoBackend {
       end_label: (this.db.settings.find((x) => x.key === "route_end_address") || {}).value || null, optimized: body.action === "optimize", computed_at: new Date().toISOString(),
       total_seconds: legs.reduce((s, l) => s + l.seconds, 0), total_meters: legs.reduce((s, l) => s + l.meters, 0) };
     (this.db.routes ||= {})[body.day] = r;
-    return JSON.parse(JSON.stringify(r));
+    return this._progress(body.day);
+  }
+  /** Same as the route function's "progress": drive times from the last delivery to each stop still left. */
+  _progress(day) {
+    const r = (this.db.routes || {})[day]; if (!r) return null;
+    const live = new Set(this.db.orders.filter((o) => !o.deleted_at && !o.pickup && o.delivery_date === day).map((o) => o.id));
+    const done = this.db.deliveries.filter((d) => live.has(d.order_id)).sort((a, b) => (a.delivered_at < b.delivered_at ? 1 : -1));
+    if (!done.length) { r.remaining = null; return clone(r); }
+    const delivered = new Set(done.map((d) => d.order_id));
+    const ids = r.stop_ids.filter((id) => live.has(id) && !delivered.has(id) && r.points[id]);
+    const legs = ids.map((_, i) => ({ seconds: 300 + i * 45, meters: 1800 + i * 200 })).concat(r.end_mode === "last_stop" ? [] : [{ seconds: 600, meters: 3000 }]);
+    r.remaining = { after: done[0].order_id, ids, legs, total_seconds: legs.reduce((s, l) => s + l.seconds, 0), total_meters: legs.reduce((s, l) => s + l.meters, 0), computed_at: new Date().toISOString() };
+    return clone(r);
   }
   async morning(body) {
     this._admin();
