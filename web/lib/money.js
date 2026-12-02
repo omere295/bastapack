@@ -40,8 +40,9 @@ export function privateOrderDiff(items, productsById = {}) {
   return round2(items.reduce((s, it) => s + privateItemDiff(it, productsById[it.product_id]), 0));
 }
 
-/** The SKU of the handling and packing fee (אגרה טיפול ואריזה) in morning. */
+/** The handling and packing fee item in morning: code 000, name starting "אגרה" ("משלוח" shares the code). */
 export const FEE_SKU = "000";
+export const FEE_NAME = "אגרה";
 
 /**
  * Handling and packing fee for a business order: one line, per kg of the order's weighed items

@@ -19,7 +19,7 @@ const PRODUCTS = [
 const BIZ_PRODUCTS = [
   ["פילה סלמון נורווגי", "kg", "101", 120], ["סשימי טונה אדומה", "kg", "102", 340], ["סשימי סלמון", "kg", "103", 175],
   ["פילה לברק", "kg", "104", 190], ["פילה דניס", "kg", "012", 180], ["רוטב פונזו בסטה", "unit", "201", 18],
-  ["אגרה טיפול ואריזה", "kg", "000", 1.7],
+  ["משלוח", "kg", "000", 50], ["אגרה טיפול ואריזה", "kg", "000", 1.7],
 ].map(([name, unit, sku, list_price]) => ({ id: "b-" + uid(), name, unit, sku, list_price, active: true, catalog: "business", morning_item_id: "demo-item-" + sku }));
 
 export function demoSeed(today = todayIL()) {

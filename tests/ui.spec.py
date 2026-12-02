@@ -72,7 +72,7 @@ with sync_playwright() as p:
     check(pg.locator("#" + bid + " .chip.pick").count() == 1, "business order marked self-pickup")
     pg.locator("#" + bid + " button:has-text('FIRE')").click()
     check(pg.locator("#m-title").inner_text().startswith("הפקת"), "FIRE opens the delivery-note dialog")
-    check("אגרה טיפול ואריזה" in pg.inner_text(".modal") and "1.70" in pg.inner_text(".modal"), "business delivery note gets the handling fee per kg")
+    check("אגרה טיפול ואריזה" in pg.inner_text(".modal") and "1.70" in pg.inner_text(".modal") and "משלוח" not in pg.inner_text(".modal table") and "(ק״ג)" not in pg.inner_text(".modal table"), "business delivery note gets the handling fee per kg (not the delivery item that shares its code)")
     check(pg.locator(".modal [data-act='m-fire']").is_disabled(), "FIRE is blocked until the order is packed")
     pg.click(".modal button:has-text('ביטול')")
     # delete + trash + restore
@@ -89,7 +89,7 @@ with sync_playwright() as p:
     check(pg.locator("tr:has-text('סושי צפון')").count() == 1 and pg.locator("tr:has-text('ביסטרו')").count() == 0, "client search filters the list")
     check(pg.input_value("#cl-search") == "סושי", "search box keeps what was typed")
     pg.click("text=סנכרון מוצרים ממורנינג"); pg.wait_for_timeout(300)
-    check("סונכרנו 7 מוצרים" in pg.inner_text("body"), "morning products sync")
+    check("סונכרנו 8 מוצרים" in pg.inner_text("body"), "morning products sync")
     row = pg.locator("tr:has-text('פילה לברק')").first
     row.locator("button:has-text('יחידה')").click(); pg.wait_for_timeout(300)
     check(pg.locator("tr:has-text('פילה לברק')").first.locator("button:has-text('יחידה')").get_attribute("aria-pressed") == "true", "business product unit can be switched")

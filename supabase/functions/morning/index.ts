@@ -160,13 +160,15 @@ async function fire(orderId: string) {
     if (items.some((i: any) => !i.confirmed)) throw new UserError("יש פריטים בלי משקל סופי");
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date());
     const income: any[] = items.map((i: any) => ({
-      description: i.name + (i.unit === "kg" ? " (ק״ג)" : ""), quantity: Number(i.final_amount), price: priceOf[i.product_id], currency: "ILS", vatType: 0,
+      description: i.name, quantity: Number(i.final_amount), price: priceOf[i.product_id], currency: "ILS", vatType: 0,
       // linked to the morning item when the product came from morning, so morning's item reports include it
       ...(i.products?.morning_item_id ? { itemId: i.products.morning_item_id } : {}), ...(i.products?.sku ? { catalogNum: i.products.sku } : {}),
     }));
     // Handling and packing fee (אגרה טיפול ואריזה, SKU 000): per kg of the order's weighed items, at the client's price
     // or the regular one, unless the fee is already a line of the order. Same rule as handlingFee() in web/lib/money.js.
-    const [fee] = await db("/rest/v1/products?select=id,name,morning_item_id,sku,list_price&catalog=eq.business&active=is.true&sku=eq.000&limit=1");
+    // Found by name: in this morning account "משלוח" has the same code 000 (wrong item on delivery note 27300, 02/12/2026).
+    const fee = (await db("/rest/v1/products?select=id,name,morning_item_id,sku,list_price&catalog=eq.business&active=is.true&sku=eq.000"))
+      .find((p: any) => String(p.name).startsWith("אגרה"));
     if (fee && !items.some((i: any) => i.product_id === fee.id)) {
       const kg = Math.round(items.filter((i: any) => i.unit === "kg").reduce((s: number, i: any) => s + Number(i.final_amount), 0) * 1000) / 1000;
       const price = priceOf[fee.id] ?? (fee.list_price != null ? Number(fee.list_price) : null);

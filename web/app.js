@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, LOGINS, REFRESH_MS } from "./co
 import { SupabaseBackend } from "./lib/backend.js";
 import { DemoBackend } from "./lib/demo-backend.js";
 import { todayIL, addDays, weekday, isDeliveryDay, isOpenDay, nextDeliveryDay, dayParts, dayLabel, upcomingOpenDays, TZ } from "./lib/days.js";
-import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, FEE_SKU, formatShekel as nis, parseAmount, round2 } from "./lib/money.js";
+import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, FEE_SKU, FEE_NAME, formatShekel as nis, parseAmount, round2 } from "./lib/money.js";
 import { buildCsv } from "./lib/csv.js";
 import { metres, firstRouteDay, routeLocked, deliveryBlock, routeLegs } from "./lib/route.js";
 import { imagesToPdf, sha256Hex, canonicalJson } from "./lib/pdf.js";
@@ -58,7 +58,8 @@ function clientMatches(q, limit = 25) {
   return list.filter((c) => [c.business_name, c.legal_name, c.company_number, c.phone, ...(c.aliases || [])].some((x) => x && String(x).toLowerCase().includes(t))).slice(0, limit);
 }
 /** The handling and packing fee item (אגרה טיפול ואריזה, SKU 000 in morning), added per kg to business orders. */
-const feeProduct = () => (D.products || []).find((p) => p.catalog === "business" && p.sku === FEE_SKU && p.active !== false) || null;
+// found by name too: in morning "משלוח" has the same code 000
+const feeProduct = () => (D.products || []).find((p) => p.catalog === "business" && p.sku === FEE_SKU && String(p.name).startsWith(FEE_NAME) && p.active !== false) || null;
 const bizTotal = (o) => businessTotal(o.order_items, bizPrices(o.client_id), (feeProduct() || {}).id || null);
 const feeName = () => (feeProduct() || {}).name || "אגרה טיפול ואריזה";
 
