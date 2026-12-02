@@ -43,6 +43,10 @@ const removed = (o) => o.order_items.filter((i) => i.removed_at);
 const oName = (o) => (o.kind === "private" ? o.customer_name : client(o.client_id).business_name);
 const isPacked = (o) => o.status !== "new";
 const isFired = (o) => o.status === "fired";
+/** The delivery note an order had before an admin opened it for editing after FIRE (migration 0024). */
+const prevDoc = (o) => { const p = o.previous_docs || []; return p.length ? p[p.length - 1].number : null; };
+/** Deleted orders are kept 3 days, then removed for good (cron orders-purge). */
+const KEEP_DELETED_DAYS = 3;
 const unitLbl = (it) => (it.unit === "kg" ? "ק״ג" : "יח׳");
 const amtText = (it, v) => (it.unit === "kg" ? kg(v) + " ק״ג" : fmt(Number(v)) + " יח׳");
 const orderDiff = (o) => (o.kind === "private" ? privateOrderDiff(o.order_items, D.productsById) : 0);
@@ -231,7 +235,7 @@ function renderLogin() {
     "</form></div></main>";
 }
 
-const TITLES = { home: "", private: "פרטי", business: "עסקי", deliver: "משלוחים", diffs: "הפרשי מחיר", trash: "סל מחזור", log: "יומן פעולות", settings: "הגדרות", review: "לבדיקה" };
+const TITLES = { home: "", private: "פרטי", business: "עסקי", deliver: "משלוחים", diffs: "הפרשי מחיר", trash: "נמחקו לאחרונה", log: "יומן פעולות", settings: "הגדרות", review: "לבדיקה" };
 function renderHeader() {
   return '<header class="top"><div class="wrap">' +
     '<button class="brand" data-act="go:home" aria-label="בסטה דגים · מסך הבית"><img src="logo-white.png" alt="בסטה דגים"></button>' +
@@ -270,7 +274,7 @@ function renderHome() {
     const rv = (D.review || []).length;
     if (rv) h += '<button class="tile" data-act="go:review" style="border-color:var(--danger)"><b style="color:var(--danger)">מיילים לבדיקה</b><span class="num">' + rv + " הזמנות מהאתר שלא נקלטו אוטומטית</span></button>";
     h += '<button class="tile" data-act="go:diffs"><b>הפרשי מחיר</b><span class="num">' + diffs + " הזמנות עם הפרש</span></button>" +
-      '<button class="tile" data-act="go:trash"><b>סל מחזור</b><span class="num">' + D.orders.filter((o) => o.deleted_at).length + " הזמנות שנמחקו</span></button>" +
+      '<button class="tile" data-act="go:trash"><b>נמחקו לאחרונה</b><span class="num">' + D.orders.filter((o) => o.deleted_at).length + " הזמנות שנמחקו</span></button>" +
       '<button class="tile" data-act="go:log"><b>יומן פעולות</b><span>מה נעשה ומתי</span></button>' +
       '<button class="tile" data-act="go:settings"><b>הגדרות</b><span>מוצרים, לקוחות עסקיים, חגים</span></button>';
   }
@@ -377,7 +381,8 @@ function renderCard(o) {
     const c = client(o.client_id);
     l1 = '<span class="onum num">' + esc(o.number) + '</span><span class="oname">' + esc(c.business_name) + "</span>" +
       (o.pickup ? '<span class="chip pick">איסוף עצמי</span>' : "") +
-      (isFired(o) ? '<span class="chip sea num">הופקה · מורנינג #' + esc(o.morning_doc_number) + "</span>" : "") + deliveredChip(o);
+      (isFired(o) ? '<span class="chip sea num">הופקה · מורנינג #' + esc(o.morning_doc_number) + (prevDoc(o) ? " (במקום #" + esc(prevDoc(o)) + ")" : "") + "</span>"
+        : prevDoc(o) ? '<span class="chip warn num">נפתחה אחרי הפקה · תעודה #' + esc(prevDoc(o)) + " לבטל במורנינג</span>" : "") + deliveredChip(o);
     l2 = (c.contact_name ? "<span>" + esc(c.contact_name) + "</span>" : "") + '<span class="ph num">' + esc(c.phone || "") + "</span>" + (o.pickup ? "" : "<span>" + esc(fullAddr(c.address)) + "</span>");
     if (c.legal_name || c.company_number) l3 = '<span class="l3 num">' + esc(c.legal_name || "") + (c.company_number ? " · ח.פ. " + esc(c.company_number) : "") + "</span>";
   }
@@ -444,12 +449,15 @@ function renderBody(o) {
   if (isAdmin()) {
     if (o.kind === "private") { if (isPacked(o)) { const d = orderDiff(o); h += '<span class="total num">הפרש: <b>' + (d ? (d > 0 ? "לחיוב " : "לזיכוי ") + nis(Math.abs(d)) : "אין") + "</b></span>"; } }
     else { const bt = bizTotal(o); h += '<span class="total num">סה״כ ' + (isPacked(o) ? "" : "משוער") + ": <b>" + nis(bt.total) + "</b>" + (bt.missing.length ? " (חסרים מחירים)" : "") + "</span>"; }
-    if (!locked) h += '<button class="btn small" data-act="details:' + o.id + '">פרטי הזמנה</button><button class="btn small" data-act="del:' + o.id + '" style="color:var(--danger)">מחיקה</button>';
+    if (locked) h += '<button class="btn small" data-act="reopen:' + o.id + '" style="color:var(--danger)">עריכה</button>';
+    else h += '<button class="btn small" data-act="details:' + o.id + '">פרטי הזמנה</button>';
+    h += '<button class="btn small" data-act="del:' + o.id + '" style="color:var(--danger)">מחיקה</button>';
     if (o.kind === "business" && !locked) h += '<button class="btn small sea" data-act="fire:' + o.id + '">FIRE</button>';
     if (delivered(o.id)) h += '<button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button>';
   }
   h += "</div>";
-  if (locked) h += '<div class="msg info">ההזמנה הופקה כתעודת משלוח במורנינג ולכן נעולה. תיקונים נעשים במורנינג.</div>';
+  if (locked) h += '<div class="msg info">' + (isAdmin() ? "ההזמנה הופקה כתעודת משלוח #" + esc(o.morning_doc_number) + " במורנינג ולכן נעולה. לתיקון לוחצים עריכה." : "ההזמנה הופקה כתעודת משלוח במורנינג ולכן נעולה. תיקונים רק דרך המנהל.") + "</div>";
+  else if (prevDoc(o) && isAdmin()) h += '<div class="msg bad">ההזמנה נפתחה לעריכה אחרי שהופקה. תעודת משלוח #' + esc(prevDoc(o)) + " עדיין קיימת במורנינג: לבטל אותה שם, ולסיום ללחוץ FIRE כדי להפיק תעודה חדשה.</div>";
   return h + "</div>";
 }
 
@@ -545,6 +553,8 @@ function renderDeliver() {
   const fresh = r ? stops.filter((o) => !inRoute.has(o.id)) : [];
   const unfound = new Set(r ? r.unfound : []);
   const unpacked = stops.filter((o) => !isPacked(o)).length;
+  // deleted in the last 3 days but already packed (or planned on the route): the box may be in the car
+  const cancelled = D.orders.filter((o) => o.deleted_at && o.delivery_date === day && !o.pickup && (o.status !== "new" || inRoute.has(o.id)));
   const endMode = r ? r.end_mode : setting("route_end", "shop");
   const endLabel = endMode === "shop" ? "חזרה לחנות" : endMode === "custom" ? "סיום: " + ((r && r.end_label) || setting("route_end_address", "")) : null;
   const here = new Set(stops.map((o) => o.id));
@@ -569,6 +579,7 @@ function renderDeliver() {
     (r ? '<p class="stamp no-print">' + (r.optimized ? "מסלול מהיר ביותר לפי Google" : "סדר ידני") + " · עודכן " + esc(hhmm(r.computed_at)) + (locked ? " · נעול לשינויים" : canOrder && stops.length > 1 ? " · לשינוי הסדר גוררים את ⋮⋮" : "") + "</p>"
       : '<p class="no-print">' + (isAdmin() ? 'לחצו על "סידור מסלול אוטומטי" כדי לקבל את הסדר המהיר ביותר מהחנות.' : "המנהל עוד לא סידר את המסלול.") + "</p>") +
     (canOrder && (fresh.length || gone) ? '<div class="msg info no-print">' + (fresh.length ? fresh.length + " הזמנות נוספו" : "") + (fresh.length && gone ? " ו-" : "") + (gone ? gone + " הזמנות הוסרו או שונו" : "") + " אחרי חישוב המסלול. לחצו \"סידור מסלול מחדש\".</div>" : "") +
+    (cancelled.length ? '<div class="msg bad cancelled"><b>נמחקו · לא למסור:</b> ' + cancelled.map((o) => esc((o.kind === "private" ? "#" : "") + o.number + " " + oName(o))).join(" · ") + ". אם הארגז ברכב, להחזיר לחנות.</div>" : "") +
     (unfound.size ? '<div class="msg bad">' + unfound.size + ' כתובות לא נמצאו במפה. תקנו אותן ב"פרטי הזמנה" ואז חשבו מחדש.</div>' : "") +
     (unpacked ? '<div class="msg bad num no-print">' + unpacked + " הזמנות עדיין לא ארוזות</div>" : '<div class="msg good no-print">כל ההזמנות ארוזות</div>') + "</div>";
   h += '<div class="stops"><div class="stop start"><span class="n">⌂</span><div><b>יציאה</b><div class="imeta">' + esc(setting("shop_address", "מקווה ישראל 22, תל אביב")) + "</div></div><span></span></div>";
@@ -582,6 +593,7 @@ function renderDeliver() {
     if (!dl) h += legRow(legs.into[o.id], legs.fromDelivery === o.id ? "מהמסירה האחרונה" : i === 0 && !done.size ? "מהחנות" : "");
     h += '<div class="stop' + (unfound.has(o.id) ? " bad" : "") + (dl ? " done" : "") + '" data-sid="' + o.id + '"><span class="n num">' + (dl ? "✓" : i + 1) + '</span><div style="min-width:0">' +
       "<b>" + esc(oName(o)) + '</b> <span class="onum num">' + (o.kind === "private" ? "#" : "") + esc(o.number) + "</span>" +
+      (prevDoc(o) ? '<div class="imeta"><span class="chip warn num">' + (isFired(o) ? "תעודת משלוח חדשה #" + esc(o.morning_doc_number) + " · #" + esc(prevDoc(o)) + " לא בתוקף" : "תעודת משלוח #" + esc(prevDoc(o)) + " לא בתוקף · ההזמנה שונתה") + "</span></div>" : "") +
       '<div class="imeta">' + esc(fullAddr(c ? c.address : o.address)) + (unfound.has(o.id) ? ' <span class="chip warn">כתובת לא נמצאה</span>' : "") + "</div>" +
       '<div class="imeta num">' + esc(phone || "") + " · " + items(o).length + " פריטים" + (o.time_window ? " · " + esc(o.time_window) : "") + (notes ? " · " + notes + " הערות" : "") + "</div>" +
       '<div class="print-only imeta">ניווט: ' + esc(nav) + "</div></div>" +
@@ -869,12 +881,13 @@ function renderDiffs() {
 
 function renderTrash() {
   const os = D.orders.filter((o) => o.deleted_at).sort((a, b) => (b.deleted_at > a.deleted_at ? 1 : -1));
-  let h = '<div class="panel"><h2>סל מחזור</h2><p>הזמנות שנמחקו נשמרות 30 יום ואפשר לשחזר אותן.</p>';
-  if (!os.length) return h + '<div class="empty">סל המחזור ריק</div></div>';
+  let h = '<div class="panel"><h2>נמחקו לאחרונה</h2><p>הזמנות שנמחקו נשמרות ' + KEEP_DELETED_DAYS + " ימים ואפשר לשחזר אותן. אחר כך הן נמחקות לצמיתות.</p>";
+  if (!os.length) return h + '<div class="empty">אין הזמנות שנמחקו</div></div>';
   h += '<div class="tscroll"><table class="t"><thead><tr><th>הזמנה</th><th>לקוח</th><th>יום</th><th>נמחקה</th><th></th></tr></thead><tbody>';
   for (const o of os) {
-    const left = 30 - Math.floor((Date.now() - new Date(o.deleted_at).getTime()) / 864e5);
-    h += '<tr><td class="num">' + esc(o.kind === "private" ? "#" + o.number : o.number) + "</td><td>" + esc(oName(o)) + '</td><td class="num">' + esc(dayParts(o.delivery_date).base) + '</td><td class="num">נותרו ' + Math.max(left, 0) + ' ימים</td><td><button class="btn small" data-act="restore:' + o.id + '">שחזור</button></td></tr>';
+    const hours = Math.max(0, Math.ceil((new Date(o.deleted_at).getTime() + KEEP_DELETED_DAYS * 864e5 - Date.now()) / 36e5));
+    const left = hours > 24 ? "נותרו " + Math.ceil(hours / 24) + " ימים" : hours > 1 ? "נותרו " + hours + " שעות" : "נמחקת הלילה";
+    h += '<tr><td class="num">' + esc(o.kind === "private" ? "#" + o.number : o.number) + (o.status === "fired" ? ' <span class="chip sea">הופקה</span>' : "") + "</td><td>" + esc(oName(o)) + '</td><td class="num">' + esc(dayParts(o.delivery_date).base) + '</td><td class="num">' + left + '</td><td><button class="btn small" data-act="restore:' + o.id + '">שחזור</button></td></tr>';
   }
   return h + "</tbody></table></div></div>";
 }
@@ -907,7 +920,7 @@ function openFormFromEmail(rid) {
   render();
 }
 
-const ACTIONS = { unit_changed: "שינוי יחידה (ק״ג/יח׳)", delivered: "סימן כנמסרה", undelivered: "ביטל סימון מסירה", email_imported: "נקלטה ממייל", email_updated: "עודכנה ממייל", packed: "סימן כארוזה", unpacked: "ביטל אריזה", weight_changed: "שינה משקל", item_added: "הוסיף פריט", item_removed: "הסיר פריט", pickup_on: "סימן איסוף עצמי", pickup_off: "ביטל איסוף עצמי", deleted: "מחק", restored: "שחזר", edited: "ערך פרטים", created: "יצר הזמנה", fired: "הפיק במורנינג" };
+const ACTIONS = { unit_changed: "שינוי יחידה (ק״ג/יח׳)", delivered: "סימן כנמסרה", undelivered: "ביטל סימון מסירה", email_imported: "נקלטה ממייל", email_updated: "עודכנה ממייל", packed: "סימן כארוזה", unpacked: "ביטל אריזה", weight_changed: "שינה משקל", item_added: "הוסיף פריט", item_removed: "הסיר פריט", pickup_on: "סימן איסוף עצמי", pickup_off: "ביטל איסוף עצמי", deleted: "מחק", reopened: "פתח לעריכה אחרי הפקה", restored: "שחזר", edited: "ערך פרטים", created: "יצר הזמנה", fired: "הפיק במורנינג" };
 const ACTORS = { employee: "עובד", admin: "מנהל", whatsapp: "וואטסאפ", system: "מערכת" };
 function renderLog() {
   let h = '<div class="panel"><h2>יומן פעולות</h2><p>בשלב זה יש כניסה משותפת לעובדים, לכן היומן מציין "עובד" או "מנהל".</p>';
@@ -978,7 +991,7 @@ function renderSettings() {
 
 /* ---------- modals ---------- */
 let modalRun = null;
-function openConfirm({ title, body, ok, danger, run }) { ui.modal = { type: "confirm", title, body, ok, danger }; modalRun = run; render(); setTimeout(() => document.getElementById("m-ok")?.focus(), 0); }
+function openConfirm({ title, body, ok, danger, run, alarm, lines }) { ui.modal = { type: "confirm", title, body, ok, danger, alarm, lines, wide: !!alarm }; modalRun = run; render(); setTimeout(() => document.getElementById("m-ok")?.focus(), 0); }
 function closeModal() { ui.modal = null; modalRun = null; render(); }
 
 const COLS = [
@@ -995,9 +1008,12 @@ const STATUS = { new: "חדשה", packed: "ארוזה", fired: "הופקה" };
 
 function renderModal() {
   const m = ui.modal;
-  let h = '<div class="scrim" data-act="scrim"><div class="modal ' + (m.wide ? "wide" : "") + '" role="dialog" aria-modal="true" aria-labelledby="m-title">';
+  let h = '<div class="scrim" data-act="scrim"><div class="modal ' + (m.wide ? "wide" : "") + (m.alarm ? " alarm" : "") + '" role="dialog" aria-modal="true" aria-labelledby="m-title">';
   if (m.type === "confirm") {
-    h += '<h3 id="m-title">' + esc(m.title) + "</h3><p>" + esc(m.body) + '</p><div class="mact"><button id="m-ok" class="btn ' + (m.danger ? "danger" : "primary") + '" data-act="m-ok">' + esc(m.ok) + '</button><button class="btn" data-act="m-close">ביטול</button></div>';
+    if (m.alarm) h += '<div class="alarm-head" aria-hidden="true">⚠️ אזהרה</div><h3 id="m-title">' + esc(m.title) + "</h3>" + (m.body ? '<p class="alarm-body">' + esc(m.body) + "</p>" : "") +
+      (m.lines ? '<ul class="alarm-list">' + m.lines.map((l) => "<li>" + esc(l) + "</li>").join("") + "</ul>" : "") +
+      '<div class="mact alarm-act"><button id="m-ok" class="btn danger big" data-act="m-ok">' + esc(m.ok) + '</button><button class="btn" data-act="m-close">ביטול</button></div>';
+    else h += '<h3 id="m-title">' + esc(m.title) + "</h3><p>" + esc(m.body) + '</p><div class="mact"><button id="m-ok" class="btn ' + (m.danger ? "danger" : "primary") + '" data-act="m-ok">' + esc(m.ok) + '</button><button class="btn" data-act="m-close">ביטול</button></div>';
   } else if (m.type === "csv") {
     const cols = m.mode === "diffs" ? DIFF_COLS : COLS;
     h += '<h3 id="m-title">ייצוא CSV</h3>';
@@ -1235,7 +1251,22 @@ document.addEventListener("click", (e) => {
     case "add": addItem(b); break;
     case "pickup": { const o = byId(b); act(() => B.rpc("set_pickup", { p_order: b, p_pickup: !o.pickup }), { okToast: !o.pickup ? "סומן כאיסוף עצמי. ההזמנה הוצאה ממסלול המשלוח" : "ההזמנה חזרה למשלוח", noteFor: b }); break; }
     case "details": openForm(byId(b).kind, b); break;
-    case "del": { const o = byId(b); openConfirm({ title: "למחוק את הזמנה " + o.number + "?", body: oName(o) + ". ההזמנה תעבור לסל המחזור ותישמר שם 30 יום.", ok: "מחיקה", danger: true, run: () => { ui.open.delete(b); ui.selected.delete(b); return act(() => B.rpc("delete_orders", { p_ids: [b] }), { okToast: "ההזמנה הועברה לסל המחזור" }); } }); break; }
+    case "del": {
+      const o = byId(b);
+      const run = () => { ui.open.delete(b); ui.selected.delete(b); ui.editing.delete(b); return act(() => B.rpc("delete_orders", { p_ids: [b] }), { okToast: "ההזמנה נמחקה. אפשר לשחזר אותה " + KEEP_DELETED_DAYS + " ימים" }); };
+      if (isFired(o)) openConfirm({ alarm: true, title: "למחוק את הזמנה " + o.number + " שכבר הופקה?", body: oName(o) + " · תעודת משלוח #" + o.morning_doc_number + " במורנינג.",
+        lines: ["תעודת המשלוח #" + o.morning_doc_number + " לא תימחק מהמורנינג. צריך לבטל אותה שם.", "ההזמנה תיעלם מהאפליקציה ומדף המשלוחים. הנהג יראה שהיא נמחקה ושלא למסור.", "אפשר לשחזר אותה " + KEEP_DELETED_DAYS + " ימים ב\"נמחקו לאחרונה\". אחר כך היא נמחקת לצמיתות."], ok: "כן, למחוק", run });
+      else openConfirm({ title: "למחוק את הזמנה " + o.number + "?", body: oName(o) + ". ההזמנה תעבור ל\"נמחקו לאחרונה\" ותישמר שם " + KEEP_DELETED_DAYS + " ימים." + (isPacked(o) && !o.pickup ? " הנהג יראה שהיא נמחקה ושלא למסור." : ""), ok: "מחיקה", danger: true, run });
+      break;
+    }
+    case "reopen": {
+      const o = byId(b);
+      openConfirm({ alarm: true, title: "לפתוח לעריכה את הזמנה " + o.number + " שכבר הופקה?", body: oName(o) + " · תעודת משלוח #" + o.morning_doc_number + " במורנינג.",
+        lines: ["שינוי באפליקציה לא משנה את תעודת המשלוח #" + o.morning_doc_number + " במורנינג.", "ההזמנה תחזור ל\"ארוזה\" ואפשר יהיה לערוך פריטים, משקלים ופרטים.", "צריך לבטל את תעודה #" + o.morning_doc_number + " במורנינג, ובסיום ללחוץ FIRE כדי להפיק תעודה חדשה.", "בדף המשלוחים הנהג יראה שהתעודה המודפסת לא בתוקף."],
+        ok: "הבנתי, לפתוח לעריכה",
+        run: async () => { if (await act(() => B.rpc("reopen_order", { p_order: b }), { okToast: "ההזמנה פתוחה לעריכה", noteFor: b })) { ui.open.add(b); ui.editing.add(b); render(); } } });
+      break;
+    }
     case "fire": ui.modal = { type: "fire", id: b }; render(); break;
     case "new": openForm(b); break;
     case "selmode": ui.selectMode = !ui.selectMode; if (!ui.selectMode) ui.selected.clear(); render(); break;
@@ -1244,9 +1275,12 @@ document.addEventListener("click", (e) => {
     case "selall": sectionGroups(b).forEach((g) => g.orders.forEach((o) => ui.selected.add(o.id))); render(); break;
     case "selclear": ui.selected.clear(); render(); break;
     case "bulkdel": {
-      const sel = [...ui.selected].map(byId).filter(Boolean), fired = sel.filter(isFired), del = sel.filter((o) => !isFired(o));
-      openConfirm({ title: "למחוק " + del.length + " הזמנות?", body: "ההזמנות יעברו לסל המחזור ויישמרו 30 יום." + (fired.length ? " " + fired.length + " הזמנות שהופקו במורנינג לא יימחקו." : ""), ok: "מחיקה", danger: true,
-        run: () => act(async () => { const n = await B.rpc("delete_orders", { p_ids: del.map((o) => o.id) }); ui.selected.clear(); toast(n + " הזמנות הועברו לסל המחזור"); }) });
+      const sel = [...ui.selected].map(byId).filter(Boolean), fired = sel.filter(isFired);
+      const run = () => act(async () => { const n = await B.rpc("delete_orders", { p_ids: sel.map((o) => o.id) }); ui.selected.clear(); toast(n + " הזמנות נמחקו. אפשר לשחזר אותן " + KEEP_DELETED_DAYS + " ימים"); });
+      const body = "ההזמנות יעברו ל\"נמחקו לאחרונה\" ויישמרו שם " + KEEP_DELETED_DAYS + " ימים.";
+      if (fired.length) openConfirm({ alarm: true, title: "למחוק " + sel.length + " הזמנות, מתוכן " + fired.length + " שכבר הופקו?", body,
+        lines: ["תעודות המשלוח במורנינג לא יימחקו (" + fired.map((o) => "#" + o.morning_doc_number).join(", ") + "). צריך לבטל אותן שם."], ok: "כן, למחוק", run });
+      else openConfirm({ title: "למחוק " + sel.length + " הזמנות?", body, ok: "מחיקה", danger: true, run });
       break;
     }
     case "bulkcsv": { const sel = [...ui.selected].map(byId).filter(Boolean); ui.modal = { type: "csv", mode: "orders", wide: true, counts: { private: sel.filter((o) => o.kind === "private").length, business: sel.filter((o) => o.kind === "business").length } }; render(); break; }

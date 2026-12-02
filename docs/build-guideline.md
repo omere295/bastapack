@@ -36,7 +36,7 @@ Later decisions:
 
 ## Order statuses
 
-New → Packed → Fired (Business only). Deleted orders go to Trash for 30 days. Orders from past days that are still unpacked appear in an "Overdue" section at the top.
+New → Packed → Fired (Business only). Deleted orders go to "נמחקו לאחרונה" (Trash) for 3 days, then are removed for good (changed 02/12/2026). Orders from past days that are still unpacked appear in an "Overdue" section at the top.
 
 ## Order intake
 
@@ -87,12 +87,12 @@ New → Packed → Fired (Business only). Deleted orders go to Trash for 30 days
   - "+ New order"
   - price difference per packed Private order
   - estimated/final totals on Business orders
-- **FIRE** (packed Business orders only) creates the morning delivery note from final weights × saved client prices. If a price is missing, it is blocked and names the missing price. On success the order shows "Fired · morning #…" with a link and is locked.
+- **FIRE** (packed Business orders only) creates the morning delivery note from final weights × saved client prices. If a price is missing, it is blocked and names the missing price. On success the order shows "Fired · morning #…" with a link and is locked. An admin can still edit it (02/12/2026): a big red warning explains that the morning note does not change; the order goes back to Packed, the old note number is kept on the order ("נפתחה אחרי הפקה · תעודה #… לבטל במורנינג"), the old note is cancelled in morning by hand, and FIRE makes a new note. An admin can also delete a fired order, after the same red warning.
 - **Bulk:** select per order, per day or the whole section. Delete and CSV export (see decision 13).
 - **Pages:**
   - Price differences (with CSV)
   - Needs review
-  - Trash (restore within 30 days)
+  - Trash, "נמחקו לאחרונה" (restore within 3 days)
   - Activity log
   - Settings: passwords, working days and holidays, catalog, client aliases, client prices, WhatsApp allowed numbers, shop address, route end point
 
@@ -102,6 +102,7 @@ New → Packed → Fired (Business only). Deleted orders go to Trash for 30 days
 - Google Maps optimized route from Mikve Israel St. 22, Tel Aviv. It ends back at the shop by default (admin setting).
 - Map plus numbered stops: name, address, phone, order number, item count, notes, packed status. Unpacked orders and unfound addresses are flagged.
 - Only an admin can change the order (drag handle, or automatic re-ordering). From 22:00 the day's deliveries are over: the page opens the next delivery day and today's order is locked (added 02/12/2026).
+- A packed order deleted for that day shows "נמחקו · לא למסור" at the top, so a box already in the car comes back. A stop whose delivery note was replaced after FIRE says the printed note is not valid.
 - Each stop has Waze, a call button and DELIVERED. DELIVERED stamps the time and the phone's location; more than 300 m from the address (plus GPS accuracy, up to 200 m), only an admin can mark it. Optional receiver name, signature and photo, kept 5 days and shown to the admin ("פרטי מסירה"). An admin can undo a delivery.
 - The drive into each stop (time and km) is shown between the stops. After each delivery the drive from that stop to every stop still left, and the totals at the top, are recalculated (same order).
 - Export as an A4 PDF in Hebrew, with Waze / Google Maps links or QR codes per stop.

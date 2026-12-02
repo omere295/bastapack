@@ -103,7 +103,9 @@ export class DemoBackend {
   async loadAll() {
     const admin = this.role === "admin";
     return clone({
-      orders: this.db.orders.filter((o) => admin || !o.deleted_at).map((o) => ({ ...o, order_items: o.order_items })),
+      // staff also see orders deleted in the last 3 days, without their items (the deliver page says "do not deliver")
+      orders: this.db.orders.filter((o) => admin || !o.deleted_at || Date.now() - Date.parse(o.deleted_at) < 3 * 864e5)
+        .map((o) => ({ ...o, previous_docs: o.previous_docs || [], order_items: admin || !o.deleted_at ? o.order_items : [] })),
       products: this.db.products, clients: this.db.clients, holidays: this.db.holidays, settings: this.db.settings,
       prices: admin ? this.db.prices : [],
       review: admin ? this.db.review.filter((r) => r.status === "review") : [],
@@ -203,8 +205,18 @@ export class DemoBackend {
       }
       case "delete_orders": {
         this._admin(); let n = 0;
-        for (const o of this.db.orders) if (a.p_ids.includes(o.id) && !o.deleted_at && o.status !== "fired") { o.deleted_at = new Date().toISOString(); this._log("deleted", o); n++; }
+        // fired orders too (migration 0024); their morning note is not touched
+        for (const o of this.db.orders) if (a.p_ids.includes(o.id) && !o.deleted_at) { o.deleted_at = new Date().toISOString(); this._log("deleted", o, o.status === "fired" ? { doc: o.morning_doc_number } : {}); n++; }
         return n;
+      }
+      case "reopen_order": {
+        this._admin(); const o = this.db.orders.find((x) => x.id === a.p_order && !x.deleted_at);
+        if (!o) fail("ההזמנה לא נמצאה");
+        if (o.status !== "fired") return null;
+        o.previous_docs = [...(o.previous_docs || []), { number: o.morning_doc_number, id: o.morning_doc_id || null, url: o.morning_doc_url || null, fired_at: o.fired_at || null, reopened_at: new Date().toISOString() }];
+        this._log("reopened", o, { doc: o.morning_doc_number });
+        o.status = "packed"; o.morning_doc_number = null; o.morning_doc_url = null; o.morning_doc_id = null; o.fired_at = null;
+        return null;
       }
       case "mark_email_handled": {
         this._admin(); const r = this.db.review.find((x) => x.id === a.p_id); if (r) r.status = "handled"; return null;
