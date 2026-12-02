@@ -5,7 +5,7 @@
 -- 1. ingest_email(): the product's unit decides (same as 0011 otherwise).
 -- 2. Changing a product's unit (settings, either catalog) converts its not-yet-packed items in upcoming orders
 --    (not fired, not deleted, today or later): kg → unit keeps the count; unit → kg means "pieces, weighed at packing".
--- 3. דניס שלם / לברק שלם / פילה דניס / פילה לברק (website) are sold by the piece. Their items are converted, including
+-- 3. דניס שלם / לברק שלם / פילה דניס / פילה לברק (website) are sold by the piece; their business versions by kg (4). Their items are converted, including
 --    packed ones: every final amount entered for them was a count (checked 02/12/2026), so price differences become right.
 
 create or replace function public.ingest_email(p_gmail_id text, p_subject text, p_received timestamptz, p_parsed jsonb, p_problem text, p_html text)
@@ -116,3 +116,7 @@ select distinct 'system', 'unit_changed', f.order_id, o.number, jsonb_build_obje
 from fix f join public.orders o on o.id = f.order_id;
 update public.products set unit = 'unit'
 where catalog = 'private' and name in ('דניס שלם טרי', 'לברק שלם טרי', 'פילה דניס טרי', 'פילה לברק טרי');
+
+-- 4. business (morning) versions of the same fish go back to kg (they were set to units on 26/11; owner, 02/12/2026):
+--    דניס 004, לברק 003, פילה לברק 045, פילה דניס 046. Upcoming unpacked items follow through the trigger above.
+update public.products set unit = 'kg' where catalog = 'business' and sku in ('003', '004', '045', '046');
