@@ -40,12 +40,32 @@ export function privateOrderDiff(items, productsById = {}) {
   return round2(items.reduce((s, it) => s + privateItemDiff(it, productsById[it.product_id]), 0));
 }
 
+/** The SKU of the handling and packing fee (אגרה טיפול ואריזה) in morning. */
+export const FEE_SKU = "000";
+
+/**
+ * Handling and packing fee for a business order: one line, per kg of the order's weighed items
+ * (final weight once packed, ordered weight before; items ordered by the piece count once weighed).
+ * None when the fee is already a line of the order, or there is no price for it. Same rule in the morning function (FIRE).
+ */
+export function handlingFee(items, feeProductId, price) {
+  if (!feeProductId || price == null) return null;
+  const live = items.filter((it) => !it.removed_at);
+  if (live.some((it) => it.product_id === feeProductId)) return null;
+  const kg = Math.round(live.filter((it) => it.unit === "kg")
+    .reduce((s, it) => s + (it.confirmed && it.final_amount != null ? Number(it.final_amount) : num(it.ordered_kg) || 0), 0) * 1000) / 1000;
+  if (!(kg > 0)) return null;
+  return { kg, price: Number(price), amount: round2(kg * Number(price)) };
+}
+
 /**
  * Business order total before VAT. Uses final amounts where confirmed, otherwise ordered amounts.
- * prices maps product id → client price. Returns {total, missing: [item names without a price]}.
+ * prices maps product id → client price (or the regular price). With feeProductId, the handling fee is added.
+ * Returns {total, missing: [item names without a price], fee: {kg, price, amount} | null}.
  */
-export function businessTotal(items, prices = {}) {
-  let total = 0;
+export function businessTotal(items, prices = {}, feeProductId = null) {
+  const fee = handlingFee(items, feeProductId, feeProductId ? prices[feeProductId] : null);
+  let total = fee ? fee.amount : 0;
   const missing = [];
   for (const it of items) {
     if (it.removed_at) continue;
@@ -54,7 +74,7 @@ export function businessTotal(items, prices = {}) {
     const amt = it.confirmed && it.final_amount != null ? Number(it.final_amount) : orderedAmount(it) || 0;
     total += amt * Number(p);
   }
-  return { total: round2(total), missing };
+  return { total: round2(total), missing, fee };
 }
 
 /** "₪1,234.50" / "−₪12" */

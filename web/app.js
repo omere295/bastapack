@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, LOGINS, REFRESH_MS } from "./co
 import { SupabaseBackend } from "./lib/backend.js";
 import { DemoBackend } from "./lib/demo-backend.js";
 import { todayIL, addDays, weekday, isDeliveryDay, isOpenDay, nextDeliveryDay, dayParts, dayLabel, upcomingOpenDays, TZ } from "./lib/days.js";
-import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, formatShekel as nis, parseAmount, round2 } from "./lib/money.js";
+import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, FEE_SKU, formatShekel as nis, parseAmount, round2 } from "./lib/money.js";
 import { buildCsv } from "./lib/csv.js";
 import { metres, firstRouteDay, routeLocked, deliveryBlock, routeLegs } from "./lib/route.js";
 import { imagesToPdf, sha256Hex, canonicalJson } from "./lib/pdf.js";
@@ -57,7 +57,10 @@ function clientMatches(q, limit = 25) {
   if (!t) return list.filter((c) => D.priceMap[c.id]).slice(0, limit);
   return list.filter((c) => [c.business_name, c.legal_name, c.company_number, c.phone, ...(c.aliases || [])].some((x) => x && String(x).toLowerCase().includes(t))).slice(0, limit);
 }
-const bizTotal = (o) => businessTotal(o.order_items, bizPrices(o.client_id));
+/** The handling and packing fee item (אגרה טיפול ואריזה, SKU 000 in morning), added per kg to business orders. */
+const feeProduct = () => (D.products || []).find((p) => p.catalog === "business" && p.sku === FEE_SKU && p.active !== false) || null;
+const bizTotal = (o) => businessTotal(o.order_items, bizPrices(o.client_id), (feeProduct() || {}).id || null);
+const feeName = () => (feeProduct() || {}).name || "אגרה טיפול ואריזה";
 
 let toastTimer = null;
 function toast(msg) { ui.toast = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => { ui.toast = null; render(); }, 3000); }
@@ -418,6 +421,11 @@ function renderBody(o) {
     h += "</div></div>";
   }
   if (!items(o).length) h += '<div class="empty">אין פריטים</div>';
+  if (o.kind === "business" && isAdmin()) {
+    const fee = bizTotal(o).fee;
+    if (fee) h += '<div class="item fee"><div><div class="iname">' + esc(feeName()) + '</div><div class="imeta num">' + kg(fee.kg) + " ק״ג × " + nis(fee.price) + " · לפי משקל ההזמנה, נוסף אוטומטית</div></div>" +
+      '<div class="wcell"><span class="final num">' + nis(fee.amount) + "</span></div></div>";
+  }
   h += "</div>";
   if (editing && !locked) {
     const a = ui.adding[o.id] || {};
@@ -898,7 +906,7 @@ function openFormFromEmail(rid) {
   render();
 }
 
-const ACTIONS = { delivered: "סימן כנמסרה", undelivered: "ביטל סימון מסירה", email_imported: "נקלטה ממייל", email_updated: "עודכנה ממייל", packed: "סימן כארוזה", unpacked: "ביטל אריזה", weight_changed: "שינה משקל", item_added: "הוסיף פריט", item_removed: "הסיר פריט", pickup_on: "סימן איסוף עצמי", pickup_off: "ביטל איסוף עצמי", deleted: "מחק", restored: "שחזר", edited: "ערך פרטים", created: "יצר הזמנה", fired: "הפיק במורנינג" };
+const ACTIONS = { unit_changed: "שינוי יחידה (ק״ג/יח׳)", delivered: "סימן כנמסרה", undelivered: "ביטל סימון מסירה", email_imported: "נקלטה ממייל", email_updated: "עודכנה ממייל", packed: "סימן כארוזה", unpacked: "ביטל אריזה", weight_changed: "שינה משקל", item_added: "הוסיף פריט", item_removed: "הסיר פריט", pickup_on: "סימן איסוף עצמי", pickup_off: "ביטל איסוף עצמי", deleted: "מחק", restored: "שחזר", edited: "ערך פרטים", created: "יצר הזמנה", fired: "הפיק במורנינג" };
 const ACTORS = { employee: "עובד", admin: "מנהל", whatsapp: "וואטסאפ", system: "מערכת" };
 function renderLog() {
   let h = '<div class="panel"><h2>יומן פעולות</h2><p>בשלב זה יש כניסה משותפת לעובדים, לכן היומן מציין "עובד" או "מנהל".</p>';
@@ -959,10 +967,10 @@ function renderSettings() {
     (biz.length ? '<div class="tscroll"><table class="t"><thead><tr><th>מוצר</th><th>מק״ט</th><th>יחידה</th><th>מחיר במורנינג</th><th></th></tr></thead><tbody>' +
       biz.map((p) => '<tr class="' + (p.active ? "" : "muted") + '"><td>' + esc(p.name) + '</td><td class="num">' + esc(p.sku || "") + '</td><td><div class="seg small" role="group"><button data-act="prod-unit:' + p.id + ':kg" aria-pressed="' + (p.unit === "kg") + '">ק״ג</button><button data-act="prod-unit:' + p.id + ':unit" aria-pressed="' + (p.unit === "unit") + '">יחידה</button></div></td><td class="num">' + (p.list_price != null ? nis(Number(p.list_price)) : "") + "</td><td>" + (p.active ? "" : '<span class="chip warn">נמחק במורנינג</span>') + "</td></tr>").join("") + "</tbody></table></div>"
       : '<p class="muted">עדיין לא סונכרנו מוצרים. לחצו "סנכרון מוצרים ממורנינג" למעלה.</p>') + "</div>";
-  h += '<div class="panel"><h2>מוצרים מהאתר (הזמנות פרטיות)</h2><p>מחיר באתר משמש לחישוב הפרש כשמוסיפים מוצר בזמן האריזה.</p>' +
+  h += '<div class="panel"><h2>מוצרים מהאתר (הזמנות פרטיות)</h2><p>מחיר באתר משמש לחישוב הפרש כשמוסיפים מוצר בזמן האריזה. היחידה קובעת איך נכנסות הזמנות מהאתר, ושינוי שלה מעדכן גם פריטים שעוד לא נארזו בהזמנות הקרובות.</p>' +
     '<div class="rowform"><div class="field"><label for="pr-n">שם המוצר</label><input id="pr-n"></div><div class="field"><label for="pr-u">יחידה</label><select id="pr-u"><option value="kg">ק״ג</option><option value="unit">יחידה</option></select></div><div class="field"><label for="pr-p">מחיר באתר (₪)</label><input id="pr-p" inputmode="decimal" dir="ltr"></div><button class="btn small sea" data-act="prod-add">הוספה</button></div>' +
     '<div class="tscroll"><table class="t"><thead><tr><th>מוצר</th><th>יחידה</th><th>מחיר באתר</th><th></th></tr></thead><tbody>' +
-    prods.filter((p) => (p.catalog || "private") === "private").map((p) => '<tr class="' + (p.active ? "" : "muted") + '"><td>' + esc(p.name) + "</td><td>" + (p.unit === "kg" ? "ק״ג" : "יחידה") + '</td><td class="num">' + (p.site_price != null ? nis(Number(p.site_price)) : "") + '</td><td><button class="linkbtn" data-act="prod-toggle:' + p.id + '">' + (p.active ? "השבתה" : "הפעלה") + "</button></td></tr>").join("") +
+    prods.filter((p) => (p.catalog || "private") === "private").map((p) => '<tr class="' + (p.active ? "" : "muted") + '"><td>' + esc(p.name) + '</td><td><div class="seg small" role="group" aria-label="יחידה ל' + esc(p.name) + '"><button data-act="prod-unit:' + p.id + ':kg" aria-pressed="' + (p.unit === "kg") + '">ק״ג</button><button data-act="prod-unit:' + p.id + ':unit" aria-pressed="' + (p.unit === "unit") + '">יחידה</button></div></td><td class="num">' + (p.site_price != null ? nis(Number(p.site_price)) : "") + '</td><td><button class="linkbtn" data-act="prod-toggle:' + p.id + '">' + (p.active ? "השבתה" : "הפעלה") + "</button></td></tr>").join("") +
     "</tbody></table></div></div>";
   return h + "</div>";
 }
@@ -1002,6 +1010,7 @@ function renderModal() {
     h += '<h3 id="m-title">הפקת תעודת משלוח במורנינג</h3><p>' + esc(o.number) + " · " + esc(c.business_name) + (c.legal_name ? " · " + esc(c.legal_name) : "") + (c.company_number ? " (ח.פ. " + esc(c.company_number) + ")" : "") + "</p>" +
       '<div class="tscroll"><table class="t"><thead><tr><th>פריט</th><th>כמות</th><th>מחיר</th><th>סה״כ</th></tr></thead><tbody>' +
       items(o).map((it) => { const p = unitPrice(o, it); const amt = it.confirmed ? it.final_amount : orderedAmount(it); return "<tr><td>" + esc(it.name) + '</td><td class="num">' + amtText(it, amt) + '</td><td class="num">' + (p == null ? '<span class="chip warn">חסר</span>' : nis(p)) + '</td><td class="num">' + (p == null ? "" : nis(round2(amt * p))) + "</td></tr>"; }).join("") +
+      (bt.fee ? "<tr><td>" + esc(feeName()) + '</td><td class="num">' + kg(bt.fee.kg) + ' ק״ג</td><td class="num">' + nis(bt.fee.price) + '</td><td class="num">' + nis(bt.fee.amount) + "</td></tr>" : "") +
       '</tbody></table></div><div class="total num">סה״כ לפני מע״מ: <b>' + nis(bt.total) + "</b></div>" +
       (!isPacked(o) ? '<div class="msg bad">יש לארוז את ההזמנה לפני ההפקה.</div>' : "") +
       (bt.missing.length ? '<div class="msg bad">אין מחיר ללקוח וגם לא מחיר רגיל במורנינג עבור: ' + esc(bt.missing.join(", ")) + '. הוסיפו מחיר ב"פרטי הזמנה".</div>' : "") +

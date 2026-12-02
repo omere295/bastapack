@@ -19,6 +19,7 @@ const PRODUCTS = [
 const BIZ_PRODUCTS = [
   ["פילה סלמון נורווגי", "kg", "101", 120], ["סשימי טונה אדומה", "kg", "102", 340], ["סשימי סלמון", "kg", "103", 175],
   ["פילה לברק", "kg", "104", 190], ["פילה דניס", "kg", "012", 180], ["רוטב פונזו בסטה", "unit", "201", 18],
+  ["אגרה טיפול ואריזה", "kg", "000", 1.7],
 ].map(([name, unit, sku, list_price]) => ({ id: "b-" + uid(), name, unit, sku, list_price, active: true, catalog: "business", morning_item_id: "demo-item-" + sku }));
 
 export function demoSeed(today = todayIL()) {
@@ -318,7 +319,20 @@ export class DemoBackend {
     if (kind === "business" && p.catalog !== "business") fail("בהזמנה עסקית אפשר לבחור רק מוצרים ממורנינג");
     if (kind === "private" && p.catalog !== "private") fail("בהזמנה פרטית אפשר לבחור רק מוצרים מהאתר");
   }
-  async updateProduct(id, patch) { this._admin(); Object.assign(this.db.products.find((p) => p.id === id), patch); }
+  async updateProduct(id, patch) {
+    this._admin();
+    const p = this.db.products.find((x) => x.id === id), was = p.unit;
+    Object.assign(p, patch);
+    // same as the products_unit_changed trigger (0022): not-yet-packed items of upcoming orders follow the product
+    if (patch.unit && patch.unit !== was) for (const o of this.db.orders) {
+      if (o.deleted_at || o.status === "fired" || o.delivery_date < todayIL()) continue;
+      let changed = false;
+      for (const it of o.order_items) if (it.product_id === id && !it.confirmed && !it.removed_at && it.unit !== p.unit && (p.unit === "kg" || Number(it.ordered_count) > 0)) {
+        it.unit = p.unit; if (p.unit === "unit") it.ordered_kg = null; changed = true;
+      }
+      if (changed) this._log("unit_changed", o, { product: p.name, unit: p.unit });
+    }
+  }
   async addHoliday(day, note) { this._admin(); if (!this.db.holidays.some((h) => h.day === day)) this.db.holidays.push({ day, note }); }
   async removeHoliday(day) { this._admin(); this.db.holidays = this.db.holidays.filter((h) => h.day !== day); }
   async setSetting(key, value) { this._admin(); const s = this.db.settings.find((x) => x.key === key); if (s) s.value = value; else this.db.settings.push({ key, value }); }

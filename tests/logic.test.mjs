@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { todayIL, addDays, weekday, isDeliveryDay, isOpenDay, nextDeliveryDay, dayParts, dayLabel } from "../web/lib/days.js";
-import { privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, parseAmount, formatShekel, round2 } from "../web/lib/money.js";
+import { privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, handlingFee, parseAmount, formatShekel, round2 } from "../web/lib/money.js";
 import { buildCsv, csvCell } from "../web/lib/csv.js";
 
 // ---------- days ----------
@@ -62,7 +62,7 @@ test("business total uses client prices and lists missing ones", () => {
     { product_id: "c", name: "פונזו", unit: "unit", ordered_count: 6 },
     { product_id: "d", name: "הוסר", unit: "kg", ordered_kg: 1, removed_at: "x" },
   ];
-  assert.deepEqual(businessTotal(items, { a: 128, b: 360 }), { total: 1507.2, missing: ["פונזו"] });
+  assert.deepEqual(businessTotal(items, { a: 128, b: 360 }), { total: 1507.2, missing: ["פונזו"], fee: null });
 });
 
 test("amount parsing accepts commas and rejects bad input", () => {
@@ -86,4 +86,22 @@ test("CSV puts Private, two empty lines, then Business", () => {
   assert.deepEqual(lines, ["מספר,כתובת", '981,"פלורנטין 18, תל אביב"', "", "", "מספר,כתובת", 'B-1001,"אלנבי ""64"""']);
   assert.ok(text.startsWith("﻿"));
   assert.equal(csvCell(null), "");
+});
+
+
+test("business handling fee: per kg of weighed items, final weight once packed", () => {
+  const items = [
+    { product_id: "salmon", unit: "kg", ordered_kg: 2, confirmed: true, final_amount: 2.15 },
+    { product_id: "tuna", unit: "kg", ordered_kg: 1.5, confirmed: false },
+    { product_id: "sauce", unit: "unit", ordered_count: 3 },
+    { product_id: "fillet", unit: "kg", ordered_kg: null, ordered_count: 4, confirmed: false }, // pieces, not weighed yet
+    { product_id: "gone", unit: "kg", ordered_kg: 9, removed_at: "2026-12-01" },
+  ];
+  assert.deepEqual(handlingFee(items, "fee", 1.7), { kg: 3.65, price: 1.7, amount: 6.21 });
+  assert.equal(handlingFee([...items, { product_id: "fee", unit: "kg", ordered_kg: 3 }], "fee", 1.7), null, "not twice when it is already a line");
+  assert.equal(handlingFee(items, "fee", null), null);
+  assert.equal(handlingFee([{ product_id: "sauce", unit: "unit", ordered_count: 2 }], "fee", 1.7), null, "no weighed items, no fee");
+  const t = businessTotal(items.slice(0, 2), { salmon: 100, tuna: 200, fee: 1.7 }, "fee");
+  assert.equal(t.total, 215 + 300 + 6.21);
+  assert.deepEqual(t.fee, { kg: 3.65, price: 1.7, amount: 6.21 });
 });

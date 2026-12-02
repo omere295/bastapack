@@ -159,15 +159,25 @@ async function fire(orderId: string) {
     if (missing.length) throw new UserError("חסר מחיר (ללקוח וגם במורנינג) עבור: " + missing.join(", "));
     if (items.some((i: any) => !i.confirmed)) throw new UserError("יש פריטים בלי משקל סופי");
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date());
+    const income: any[] = items.map((i: any) => ({
+      description: i.name + (i.unit === "kg" ? " (ק״ג)" : ""), quantity: Number(i.final_amount), price: priceOf[i.product_id], currency: "ILS", vatType: 0,
+      // linked to the morning item when the product came from morning, so morning's item reports include it
+      ...(i.products?.morning_item_id ? { itemId: i.products.morning_item_id } : {}), ...(i.products?.sku ? { catalogNum: i.products.sku } : {}),
+    }));
+    // Handling and packing fee (אגרה טיפול ואריזה, SKU 000): per kg of the order's weighed items, at the client's price
+    // or the regular one, unless the fee is already a line of the order. Same rule as handlingFee() in web/lib/money.js.
+    const [fee] = await db("/rest/v1/products?select=id,name,morning_item_id,sku,list_price&catalog=eq.business&active=is.true&sku=eq.000&limit=1");
+    if (fee && !items.some((i: any) => i.product_id === fee.id)) {
+      const kg = Math.round(items.filter((i: any) => i.unit === "kg").reduce((s: number, i: any) => s + Number(i.final_amount), 0) * 1000) / 1000;
+      const price = priceOf[fee.id] ?? (fee.list_price != null ? Number(fee.list_price) : null);
+      if (kg > 0 && price != null) income.push({ description: fee.name, quantity: kg, price, currency: "ILS", vatType: 0,
+        ...(fee.morning_item_id ? { itemId: fee.morning_item_id } : {}), catalogNum: fee.sku });
+    }
     const doc = await morning("/documents", {
       type: 200, lang: "he", currency: "ILS", vatType: 0, date: today,
       description: "הזמנה " + o.number, remarks: "הזמנה " + o.number + " · " + (o.pickup ? "איסוף עצמי" : "משלוח") + " · " + o.delivery_date,
       client: { id: c.morning_id },
-      income: items.map((i: any) => ({
-        description: i.name + (i.unit === "kg" ? " (ק״ג)" : ""), quantity: Number(i.final_amount), price: priceOf[i.product_id], currency: "ILS", vatType: 0,
-        // linked to the morning item when the product came from morning, so morning's item reports include it
-        ...(i.products?.morning_item_id ? { itemId: i.products.morning_item_id } : {}), ...(i.products?.sku ? { catalogNum: i.products.sku } : {}),
-      })),
+      income,
     });
     let url = doc?.url?.he || doc?.url?.origin || doc?.files?.downloadLinks?.he || null;
     if (!url && doc?.id) { try { const l = await morning("/documents/" + doc.id + "/download/links"); url = l?.he || l?.origin || null; } catch { /* link is optional */ } }
