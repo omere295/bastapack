@@ -325,3 +325,11 @@ test("a question that is not answered yet stays open", async () => {
   await handleMessage(w.deps, { id: "m1", phone: OWNER, text: "מה?" });
   assert.equal(resolved, false);
 });
+
+test("a client's address is changed with its own tool, not as an app change request", async () => {
+  const w = fakeWorld([use("set_client_address", { client_id: "c1", street: "נועם", building: "3", city: "תל אביב" }), say("עודכן ✅ ברוס: נועם 3, תל אביב")]);
+  await handleMessage(w.deps, { id: "m1", phone: OWNER, text: "תעדכני לברוס את הכתובת לנועם 3 ת״א" });
+  assert.deepEqual(w.rpcCalls[0], ["wa_set_client_address", { p_client: "c1", p_address: { street: "נועם", building: "3", city: "תל אביב" } }]);
+  assert.equal(w.pending[OWNER], undefined, "no YES needed, nothing pending");
+  assert.match(w.claudeCalls[0].system[0].text, /set_client_address/);
+});

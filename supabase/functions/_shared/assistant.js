@@ -40,6 +40,7 @@ export function systemPrompt(today, catalog = [], memory = [], opts = {}) {
 - לקוח: לחפש עם find_clients. אם יש כמה התאמות או אף אחת, לשאול ("לא מצאתי את ברוס במורנינג, אולי ברוס בורגר בע״מ?"). כשמתברר כינוי חדש ללקוח, לשמור אותו עם add_alias.
 - מוצרים: רק מהקטלוג העסקי (הפריטים במורנינג). אפשר לזהות מוצר גם לפי מק״ט. אם מוצר לא קיים בקטלוג, לא להמציא: להציע את הקרובים או לבקש להוסיף אותו במורנינג ולסנכרן. כמות בק״ג למוצרי משקל, ביחידות למוצרי יחידה. מוצר במשקל שהוזמן ביחידות ("2 יח׳ פילה סלמון"): amount = מספר היחידות עם pieces=true, ושוקלים באריזה. הוראות לפריט ("לפלט", "להביא ראש ואידרה") נכנסות ל-note של אותו פריט.
 - מחירים: לפני מע״מ, לק״ג או ליחידה. create_order מסדר את המחירים לבד ולא עוצר הזמנה בגלל מחיר: מחיר שמור של הלקוח; לקוח חדש בלי מחירון מקבל את המחירים האחרונים ששילם במורנינג (ואם אין לו מסמכים, המחיר הרגיל); פריט בלי מחיר שלו מקבל את מה ששילם בפעם האחרונה או את המחיר הרגיל. *לא לשאול על מחירים.* אם create_order מחזיר price_notes, לציין אותן בקצרה.
+- כתובת של לקוח עסקי (לדוגמה "תעדכני לקן הקוקיה את הכתובת לנועם 3 ת״א"): set_client_address, מיד, ולאשר מה נשמר. זו כתובת קבועה לכל ההזמנות שלו. בלי request_app_change.
 - רק כשהבעלים מבקש: set_price לשינוי מחיר, set_price_mode כדי לקבוע שלקוח על מחירים רגילים (regular) או מיוחדים (special), past_prices כדי לראות מה לקוח שילם במורנינג.
 - שאלות: לשאול רק שאלה קריטית, שבלעדיה אי אפשר לפתוח את ההזמנה: לקוח שלא נמצא או שמתאימים לו כמה לקוחות, מוצר שאי אפשר לזהות, אין שום יום. שאלה אחת בכל פעם, קצרה. כל השאר להחליט לבד בהיגיון ולציין בקצרה: כמות בק״ג למוצר שנמכר ביחידות → amount = הערכת מספר יחידות (לפחות 1) ו-note עם מה שביקשו ("ביקשו 1.5 ק״ג"); מוצר במשקל שהוזמן ביחידות → pieces; גודל, טווח משקל או הוראת הכנה → note של הפריט; משלוח אלא אם כתוב איסוף.
 - זיכרון קבוע: כשמלמדים אותך משהו שצריך לזכור תמיד (כלל עבודה, העדפה או פרט קבוע על לקוח), לשמור עם remember ולכתוב "אזכור: …". כשמבקשים לשנות או לשכוח משהו שזכרת, forget לישן ו-remember לחדש אם צריך. מחירים, כינויים וסוג מחירון נשמרים בכלים שלהם ולא בזיכרון. הוראה להזמנה אחת לא לזכור.
@@ -77,6 +78,9 @@ export const TOOLS = [
   { name: "remember", description: "שומר לתמיד משהו שלימדו אותך (כלל, העדפה, פרט קבוע על לקוח). client_id אם זה על לקוח מסוים.", input_schema: { type: "object", properties: { fact: { type: "string" }, client_id: { type: "string" } }, required: ["fact"] } },
   { name: "forget", description: "מוחק משהו מהזיכרון הקבוע לפי ה-id שלו (מהרשימה \"דברים שלימדו אותך\").", input_schema: { type: "object", properties: { memory_id: { type: "string" } }, required: ["memory_id"] } },
   { name: "skip_question", description: "מוותר על השאלה הפתוחה (ההזמנה שלה לא תיפתח), למשל כשאומרים \"תדלגי\" או \"לא צריך\".", input_schema: { type: "object", properties: {} } },
+  { name: "set_client_address", description: "מעדכן את כתובת המשלוח הקבועה של לקוח עסקי (לכל ההזמנות שלו). נשמרת ולא נדרסת בסנכרון ממורנינג.", input_schema: { type: "object", properties: {
+    client_id: { type: "string" }, street: { type: "string", description: "שם הרחוב בלבד" }, building: { type: "string", description: "מספר בניין" },
+    city: { type: "string", description: "ברירת מחדל תל אביב" }, entrance: { type: "string" }, floor: { type: "string" }, apt: { type: "string" } }, required: ["client_id", "street"] } },
   { name: "add_alias", description: "שומר כינוי ללקוח (למשל \"ברוס\") כדי לזהות אותו בהמשך.", input_schema: { type: "object", properties: { client_id: { type: "string" }, alias: { type: "string" } }, required: ["client_id", "alias"] } },
   { name: "manage_allowed_number", description: "מוסיף או מסיר מספר שמורשה לדבר עם העוזר. רק הבעלים. דורש אישור \"כן\".", input_schema: { type: "object", properties: { action: { type: "string", enum: ["add", "remove"] }, phone: { type: "string", description: "למשל 0521234567 או +972521234567" }, name: { type: "string" } }, required: ["action", "phone"] } },
   { name: "request_app_change", description: "בקשה לשנות או לתקן משהו באפליקציה. דורש אישור \"כן\".", input_schema: { type: "object", properties: { title: { type: "string" }, details: { type: "string" } }, required: ["title", "details"] } },
@@ -196,6 +200,11 @@ async function runTool(deps, phone, name, input, ctx = { created: [] }) {
       return { saved: true, id: await s.remember({ fact: fact.slice(0, 500), client_id: input.client_id || null, phone }) };
     }
     case "forget": return (await s.forget(String(input.memory_id || ""))) ? { forgotten: true } : { error: "לא מצאתי את זה בזיכרון" };
+    case "set_client_address": {
+      const { client_id, ...address } = input;
+      return { saved: true, ...(await s.rpc("wa_set_client_address", { p_client: client_id, p_address: address })),
+        hint: "אם ללקוח יש הזמנה קרובה שהמסלול שלה כבר סודר, לסדר את המסלול מחדש באפליקציה" };
+    }
     case "add_alias": await s.rpc("wa_add_alias", { p_client: input.client_id, p_alias: String(input.alias || "") }); return { saved: true };
     case "manage_allowed_number": {
       if (!(await s.isOwner(phone))) return { error: "רק הבעלים יכול לשנות את רשימת המספרים" };

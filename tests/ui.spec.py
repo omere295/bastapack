@@ -68,6 +68,12 @@ with sync_playwright() as p:
     # business: pickup toggle + fire modal
     bcard = pg.locator(".card").first; bid = bcard.get_attribute("id")
     bcard.locator(".info").click()
+    pg.locator("#" + bid + " button:has-text('פרטי הזמנה')").click(); pg.wait_for_selector("#f-cstreet")
+    pg.fill("#f-cstreet", "נועם"); pg.fill("#f-cbuilding", "3"); pg.click(".modal button:has-text('שמירה')"); pg.wait_for_timeout(400)
+    check("כתובת הלקוח עודכנה" in pg.inner_text("body"), "business client address can be changed from the order details")
+    pg.locator("#" + bid + " button:has-text('פרטי הזמנה')").click(); pg.wait_for_selector("#f-cstreet")
+    check(pg.input_value("#f-cstreet") == "נועם" and pg.input_value("#f-cbuilding") == "3", "the new client address is kept")
+    pg.click(".modal button:has-text('ביטול')")
     pg.locator("#" + bid + " .toggle").click(); pg.wait_for_timeout(300)
     check(pg.locator("#" + bid + " .chip.pick").count() == 1, "business order marked self-pickup")
     pg.locator("#" + bid + " button:has-text('FIRE')").click()

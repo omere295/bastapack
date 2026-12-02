@@ -52,7 +52,7 @@ const store = {
     if (!q.trim()) return [];
     const L = like(q), alias = encodeURIComponent('{"' + q.replace(/["\\{}]/g, "").trim() + '"}');
     const rows = await db("/rest/v1/clients?select=id,business_name,legal_name,company_number,phone,aliases,address,price_mode&active=is.true&limit=8&or=(business_name.ilike." + L + ",legal_name.ilike." + L + ",company_number.ilike." + L + ",phone.ilike." + L + ",aliases.cs." + alias + ")");
-    return rows.map((c: any) => ({ id: c.id, name: c.business_name, legal_name: c.legal_name, company_number: c.company_number, aliases: c.aliases, city: c.address?.city || null, price_mode: c.price_mode || null }));
+    return rows.map((c: any) => ({ id: c.id, name: c.business_name, legal_name: c.legal_name, company_number: c.company_number, aliases: c.aliases, city: c.address?.city || null, address: c.address || null, price_mode: c.price_mode || null }));
   },
   getClient: async (id: string) => {
     const [c] = await db("/rest/v1/clients?select=id,business_name,price_mode&id=" + eq(id));

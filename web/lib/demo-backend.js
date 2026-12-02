@@ -312,7 +312,12 @@ export class DemoBackend {
   async forgetMemory(id) { this._admin(); const m = this.db.memory.find((x) => x.id === id); if (m) m.deleted_at = new Date().toISOString(); }
   async upsertClientPrices(rows) { this._admin(); rows.forEach((r) => this._setPrice(r.client_id, r.product_id, r.price)); }
   async addClient(row) { this._admin(); const c = { id: "c-" + uid(), aliases: [], active: true, address: {}, ...row }; this.db.clients.push(c); return [c]; }
-  async updateClient(id, patch) { this._admin(); Object.assign(this.db.clients.find((c) => c.id === id), patch); }
+  async updateClient(id, patch) {
+    this._admin();
+    const c = this.db.clients.find((x) => x.id === id);
+    if (patch.address && JSON.stringify(patch.address) !== JSON.stringify(c.address)) c.address_manual = true; // same as the trigger (0023)
+    Object.assign(c, patch);
+  }
   async addProduct(row) { this._admin(); if (this.db.products.some((p) => p.catalog === "private" && p.name === row.name)) fail("מוצר בשם הזה כבר קיים"); this.db.products.push({ id: "p-" + uid(), active: true, catalog: "private", ...row }); }
   /** Same rule as the order_items_catalog trigger (0011): business orders use morning items, private orders website products. */
   _catalogOk(kind, p) {

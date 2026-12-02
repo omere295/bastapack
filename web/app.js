@@ -1062,6 +1062,11 @@ function renderOrderForm(m) {
           (v.client_q ? '<div class="picklist">' + (clientMatches(v.client_q, 8).map((c) => '<button class="clientpick" data-act="pick-client:' + c.id + '">' + esc(c.business_name) + (c.company_number ? ' <span class="muted num">' + esc(c.company_number) + "</span>" : "") + "</button>").join("") || '<span class="muted">לא נמצא לקוח</span>') + "</div>" : "")) + "</div>" +
       '<div class="field"><label for="f-date">יום</label><select id="f-date">' + dateOptions(v.delivery_date) + "</select></div>" +
       '<div class="field"><label for="f-pick">איסוף עצמי</label><select id="f-pick"><option value="0" ' + (!v.pickup ? "selected" : "") + '>לא, משלוח</option><option value="1" ' + (v.pickup ? "selected" : "") + ">כן</option></select></div>";
+    if (!isNew && v.caddr) {
+      // the client's delivery address: saved on the client, for all his orders, and kept by the morning sync
+      h += '<p style="grid-column:1/-1;margin:8px 0 0"><b>כתובת הלקוח</b> <span class="muted">(לכל ההזמנות שלו, נשמרת גם אחרי סנכרון ממורנינג)</span></p>' + fld("f-ccity", "עיר", v.caddr.city) + fld("f-cstreet", "רחוב", v.caddr.street) + fld("f-cbuilding", "מספר בניין", v.caddr.building) +
+        fld("f-centrance", "כניסה", v.caddr.entrance) + fld("f-cfloor", "קומה", v.caddr.floor) + fld("f-capt", "דירה", v.caddr.apt);
+    }
   }
   h += "</div>";
   if (isNew) {
@@ -1088,7 +1093,10 @@ function syncForm() {
   const m = ui.modal; if (!m || m.type !== "form") return;
   const v = m.values;
   if (m.kind === "private") Object.assign(v, { customer_name: gv("f-name"), phone: gv("f-phone"), pickup: gv("f-type") === "pickup", delivery_date: gv("f-date"), time_window: gv("f-window"), city: gv("f-city"), street: gv("f-street"), building: gv("f-building"), entrance: gv("f-entrance"), floor: gv("f-floor"), apt: gv("f-apt") });
-  else Object.assign(v, { client_id: gv("f-client") || null, delivery_date: gv("f-date"), pickup: gv("f-pick") === "1" });
+  else {
+    Object.assign(v, { client_id: gv("f-client") || null, delivery_date: gv("f-date"), pickup: gv("f-pick") === "1" });
+    if (v.caddr && document.getElementById("f-cstreet")) v.caddr = { city: gv("f-ccity"), street: gv("f-cstreet"), building: gv("f-cbuilding"), entrance: gv("f-centrance"), floor: gv("f-cfloor"), apt: gv("f-capt") };
+  }
   if (!m.id) m.rows.forEach((r, i) => { r.p = gv("r-p-" + i); r.a = gv("r-a-" + i); if (m.kind === "business") r.c = gv("r-c-" + i); });
 }
 function openForm(kind, id) {
@@ -1096,6 +1104,7 @@ function openForm(kind, id) {
   if (id) {
     const o = byId(id);
     values = kind === "private" ? { customer_name: o.customer_name, phone: o.phone, pickup: o.pickup, delivery_date: o.delivery_date, time_window: o.time_window, ...(o.address || {}) } : { client_id: o.client_id, delivery_date: o.delivery_date, pickup: o.pickup };
+    if (kind === "business") values.caddr = { ...(client(o.client_id).address || {}) };
   } else {
     if (kind === "business" && !D.clients.length) { toast("אין עדיין לקוחות עסקיים. הוסיפו לקוח בהגדרות."); return; }
     const d = nextDeliveryDay(TODAY(), { inclusive: true, holidays: holidays() });
@@ -1123,8 +1132,18 @@ async function saveForm() {
     const p = m.kind === "private" ? { customer_name: v.customer_name, phone: v.phone, pickup: v.pickup, delivery_date: v.delivery_date, time_window: v.time_window, address } : { client_id: v.client_id, delivery_date: v.delivery_date, pickup: v.pickup };
     const prices = [];
     document.querySelectorAll("[data-pprod]").forEach((el) => { const n = toNum(el.value); if (n != null && n > 0 && (D.priceMap[v.client_id] || {})[el.dataset.pprod] !== n) prices.push({ client_id: v.client_id, product_id: el.dataset.pprod, price: n, updated_by: "admin" }); });
+    // the client's address changed: saved on the client (for all his orders)
+    const was = client(v.client_id).address || {}, ca = v.caddr;
+    const clean = (a) => Object.fromEntries(Object.entries(a || {}).map(([k, x]) => [k, String(x ?? "").trim()]).filter(([, x]) => x));
+    const differs = (x, y) => [...new Set([...Object.keys(x), ...Object.keys(y)])].some((k) => (x[k] || "") !== (y[k] || ""));
+    const addrChanged = m.kind === "business" && ca && v.client_id === byId(m.id).client_id && differs(clean(ca), clean(was));
+    if (addrChanged && !String(ca.street || "").trim()) return err("לכתובת הלקוח צריך לפחות רחוב");
     ui.modal = null;
-    await act(async () => { await B.rpc("update_order", { p_order: m.id, p }); if (prices.length) await B.upsertClientPrices(prices); }, { okToast: "נשמר" });
+    await act(async () => {
+      await B.rpc("update_order", { p_order: m.id, p });
+      if (prices.length) await B.upsertClientPrices(prices);
+      if (addrChanged) await B.updateClient(v.client_id, { address: { ...clean(ca), city: clean(ca).city || "תל אביב" } });
+    }, { okToast: addrChanged ? "נשמר. כתובת הלקוח עודכנה" : "נשמר" });
     return;
   }
   const rows = m.rows.filter((r) => r.p);
