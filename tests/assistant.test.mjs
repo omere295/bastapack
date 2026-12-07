@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { batchSummary, handleBatchPart, handleMessage, maybeSeveralOrders, normalizePhone, receive, splitOrders, systemPrompt } from "../supabase/functions/_shared/assistant.js";
+import { batchSummary, handleBatchPart, handleMessage, maybeSeveralOrders, normalizePhone, receive, splitOrders, systemPrompt, withActions } from "../supabase/functions/_shared/assistant.js";
 
 const OWNER = "+972500000001", STAFF = "+972500000002", STRANGER = "+972500000009";
 
@@ -9,13 +9,13 @@ function fakeWorld(script) {
     sent: [], rpcCalls: [], pending: {}, seen: new Set(), log: [], allowed: { [OWNER]: true, [STAFF]: false }, issues: [],
     prices: [{ client_id: "c1", product_id: "p-salmon", product: "סלמון", price: 120 }],
     claudeCalls: [], clients: { c1: { id: "c1", name: "ברוס בורגר בע״מ", price_mode: "special" }, c2: { id: "c2", name: "מסעדה חדשה", price_mode: null } },
-    memory: [], past: { c2: [{ product_id: "p-tuna", name: "טונה", unit: "kg", price: 330, regular: 340, date: "2026-11-20" }] },
+    requests: [], memory: [], past: { c2: [{ product_id: "p-tuna", name: "טונה", unit: "kg", price: 330, regular: 340, date: "2026-11-20" }] },
   };
   w.store = {
     isAllowed: async (p) => p in w.allowed,
     isOwner: async (p) => w.allowed[p] === true,
     saveIncoming: async (m) => { if (w.seen.has(m.id)) return false; w.seen.add(m.id); w.log.push({ direction: "in", body: m.body, phone: m.phone }); return true; },
-    saveOutgoing: async (phone, body) => { w.log.push({ direction: "out", body, phone }); },
+    saveOutgoing: async (phone, body, actions) => { w.log.push({ direction: "out", body, phone, actions }); },
     history: async (phone) => w.log.filter((m) => m.phone === phone),
     getPending: async (p) => w.pending[p] || null,
     setPending: async (p, v) => { w.pending[p] = { ...v, created_at: new Date().toISOString() }; },
@@ -33,7 +33,7 @@ function fakeWorld(script) {
     rpc: async (name, args) => { w.rpcCalls.push([name, args]); if (name === "wa_set_price_mode") w.clients[args.p_client].price_mode = args.p_mode; return name === "wa_create_order" ? { number: "B-1043" } : null; },
     addAllowed: async (p) => { w.allowed[p] = false; },
     removeAllowed: async (p) => { delete w.allowed[p]; },
-    createIssue: async (t) => { w.issues.push(t); return "https://github.com/x/issues/1"; },
+    saveAppRequest: async (r) => { w.requests.push(r); return "req-" + w.requests.length; },
   };
   let step = 0;
   w.deps = {
@@ -127,12 +127,16 @@ test("only the owner can add numbers, and only after YES", async () => {
   assert.equal("+972501112233" in w.allowed, true);
 });
 
-test("app change requests become an issue after YES", async () => {
+test("app change requests go to the app's request list after YES, with no GitHub connection", async () => {
   const w = fakeWorld([use("request_app_change", { title: "כפתור הדפסה בדף משלוחים", details: "..." }), say("לרשום? השב כן")]);
+  assert.equal(w.store.createIssue, undefined);
   await handleMessage(w.deps, { id: "m1", phone: OWNER, text: "תוסיף כפתור הדפסה" });
+  assert.equal(w.requests.length, 0, "nothing is saved before YES");
   const r = await handleMessage(w.deps, { id: "m2", phone: OWNER, text: "yes" });
-  assert.deepEqual(w.issues, ["כפתור הדפסה בדף משלוחים"]);
+  assert.deepEqual(w.requests, [{ title: "כפתור הדפסה בדף משלוחים", details: "...", phone: OWNER }]);
   assert.match(r, /נרשמה/);
+  assert.match(r, /בקשות לשינוי/);
+  assert.doesNotMatch(r, /GitHub/);
 });
 
 test("Emily shows typing and gets the catalog in her instructions", async () => {
@@ -278,7 +282,7 @@ test("one order of a multi-order message: nothing is sent, no chat history is us
   const w = fakeWorld([createOrder("c1", "p-salmon"), say("בוצע ✅ ברוס בורגר · 2 ק״ג סלמון")]);
   w.log.push({ direction: "in", body: "הזמנה ישנה למישהו אחר", phone: OWNER });
   const r = await handleBatchPart(w.deps, { id: "m1", phone: OWNER, text: "למחר: ברוס\n2 קילו סלמון" });
-  assert.deepEqual(r, { status: "done", text: "B-1043 · ברוס בורגר · 2 ק״ג סלמון" });
+  assert.deepEqual(r, { status: "done", text: "B-1043 · ברוס בורגר · 2 ק״ג סלמון", actions: ["create_order B-1043"] });
   assert.equal(w.sent.length, 0);
   assert.deepEqual(w.claudeCalls[0].messages[0], { role: "user", content: "למחר: ברוס\n2 קילו סלמון" }, "only this order, not the old chat");
   assert.match(w.claudeCalls[0].system[0].text, /מצב כמה הזמנות/);
@@ -326,10 +330,27 @@ test("a question that is not answered yet stays open", async () => {
   assert.equal(resolved, false);
 });
 
-test("a client's address is changed with its own tool, not as an app change request", async () => {
-  const w = fakeWorld([use("set_client_address", { client_id: "c1", street: "נועם", building: "3", city: "תל אביב" }), say("עודכן ✅ ברוס: נועם 3, תל אביב")]);
+test("a client's address and phone are changed with their own tool, not as an app change request", async () => {
+  const w = fakeWorld([use("set_client_details", { client_id: "c1", street: "נועם", building: "3", city: "תל אביב" }), say("עודכן ✅ ברוס: נועם 3, תל אביב")]);
   await handleMessage(w.deps, { id: "m1", phone: OWNER, text: "תעדכני לברוס את הכתובת לנועם 3 ת״א" });
-  assert.deepEqual(w.rpcCalls[0], ["wa_set_client_address", { p_client: "c1", p_address: { street: "נועם", building: "3", city: "תל אביב" } }]);
+  assert.deepEqual(w.rpcCalls[0], ["wa_set_client_details", { p_client: "c1", p_details: { street: "נועם", building: "3", city: "תל אביב" } }]);
   assert.equal(w.pending[OWNER], undefined, "no YES needed, nothing pending");
-  assert.match(w.claudeCalls[0].system[0].text, /set_client_address/);
+  assert.match(w.claudeCalls[0].system[0].text, /set_client_details/);
+  const w2 = fakeWorld([use("set_client_details", { client_id: "c1", phone: "050-4204036" }), say("עודכן ✅")]);
+  await handleMessage(w2.deps, { id: "m1", phone: OWNER, text: "לברוס טלפון 050-4204036" });
+  assert.deepEqual(w2.rpcCalls[0], ["wa_set_client_details", { p_client: "c1", p_details: { phone: "050-4204036" } }]);
+  assert.equal(w2.requests.length, 0);
+});
+
+test("what Emily really did is stored with her reply and shown back to her, so she does not deny it later", async () => {
+  const w = fakeWorld([use("create_order", { client_id: "c1", delivery_date: "2026-11-24", items: [{ product_id: "p-salmon", amount: 2 }] }), say("בוצע ✅ B-1043"), say("כן, B-1043 נפתחה")]);
+  await handleMessage(w.deps, { id: "m1", phone: OWNER, text: "2 קג סלמון לברוס למחר" });
+  const out = w.log.find((m) => m.direction === "out");
+  assert.deepEqual(out.actions, ["create_order B-1043"]);
+  await handleMessage(w.deps, { id: "m2", phone: OWNER, text: "באמת פתחת?" });
+  const history = w.claudeCalls[2].messages.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");
+  assert.match(history, /בוצע ✅ B-1043\n\[בוצע: create_order B-1043\]/);
+  assert.match(w.claudeCalls[2].system[0].text, /לא לכתוב "לא הפעלתי כלים"/);
+  assert.equal(withActions("שלום", []), "שלום\n[לא בוצעו פעולות]");
+  assert.equal(withActions("ישן", null), "ישן", "old replies (before 07/12) get no note");
 });

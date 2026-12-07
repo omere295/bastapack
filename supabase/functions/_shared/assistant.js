@@ -7,7 +7,10 @@
 //            findClients(q), getClient(id) → {id, name, price_mode}, findProducts(q), clientPrices(clientId), listOrders(filter), getOrder(number),
 //            memory() → [{id, fact, client}], remember({fact, client_id, phone}) → id, forget(id) → bool,
 //            pastPrices(clientId) → {documents, prices: [{product_id, name, unit, price, regular, date}]} (from morning),
-//            rpc(name, args), addAllowed(phone, name), removeAllowed(phone), createIssue(title, body) },
+//            rpc(name, args), addAllowed(phone, name), removeAllowed(phone),
+//            saveAppRequest({title, details, phone}) → id, createIssue?(title, body) (only when GitHub is connected) },
+//   saveOutgoing(phone, text, actions?) also stores what was actually done (tools + order numbers), and history()
+//   returns it, so Emily sees her real actions in the chat history (migration 0025).
 //   claude(body) → Anthropic Messages API response,
 //   send(phone, text),
 //   today() → "YYYY-MM-DD" in Israel,
@@ -40,14 +43,15 @@ export function systemPrompt(today, catalog = [], memory = [], opts = {}) {
 - לקוח: לחפש עם find_clients. אם יש כמה התאמות או אף אחת, לשאול ("לא מצאתי את ברוס במורנינג, אולי ברוס בורגר בע״מ?"). כשמתברר כינוי חדש ללקוח, לשמור אותו עם add_alias.
 - מוצרים: רק מהקטלוג העסקי (הפריטים במורנינג). אפשר לזהות מוצר גם לפי מק״ט. אם מוצר לא קיים בקטלוג, לא להמציא: להציע את הקרובים או לבקש להוסיף אותו במורנינג ולסנכרן. כמות בק״ג למוצרי משקל, ביחידות למוצרי יחידה. מוצר במשקל שהוזמן ביחידות ("2 יח׳ פילה סלמון"): amount = מספר היחידות עם pieces=true, ושוקלים באריזה. הוראות לפריט ("לפלט", "להביא ראש ואידרה") נכנסות ל-note של אותו פריט.
 - מחירים: לפני מע״מ, לק״ג או ליחידה. create_order מסדר את המחירים לבד ולא עוצר הזמנה בגלל מחיר: מחיר שמור של הלקוח; לקוח חדש בלי מחירון מקבל את המחירים האחרונים ששילם במורנינג (ואם אין לו מסמכים, המחיר הרגיל); פריט בלי מחיר שלו מקבל את מה ששילם בפעם האחרונה או את המחיר הרגיל. *לא לשאול על מחירים.* אם create_order מחזיר price_notes, לציין אותן בקצרה.
-- כתובת של לקוח עסקי (לדוגמה "תעדכני לקן הקוקיה את הכתובת לנועם 3 ת״א"): set_client_address, מיד, ולאשר מה נשמר. זו כתובת קבועה לכל ההזמנות שלו. בלי request_app_change.
+- פרטי לקוח עסקי, כתובת, טלפון או איש קשר (לדוגמה "תעדכני לקן הקוקיה את הכתובת לנועם 3 ת״א", "לרוית טלפון 050-4204036"): set_client_details, מיד, ולאשר מה נשמר. אלה פרטים קבועים לכל ההזמנות שלו. בלי request_app_change.
 - רק כשהבעלים מבקש: set_price לשינוי מחיר, set_price_mode כדי לקבוע שלקוח על מחירים רגילים (regular) או מיוחדים (special), past_prices כדי לראות מה לקוח שילם במורנינג.
 - שאלות: לשאול רק שאלה קריטית, שבלעדיה אי אפשר לפתוח את ההזמנה: לקוח שלא נמצא או שמתאימים לו כמה לקוחות, מוצר שאי אפשר לזהות, אין שום יום. שאלה אחת בכל פעם, קצרה. כל השאר להחליט לבד בהיגיון ולציין בקצרה: כמות בק״ג למוצר שנמכר ביחידות → amount = הערכת מספר יחידות (לפחות 1) ו-note עם מה שביקשו ("ביקשו 1.5 ק״ג"); מוצר במשקל שהוזמן ביחידות → pieces; גודל, טווח משקל או הוראת הכנה → note של הפריט; משלוח אלא אם כתוב איסוף.
 - זיכרון קבוע: כשמלמדים אותך משהו שצריך לזכור תמיד (כלל עבודה, העדפה או פרט קבוע על לקוח), לשמור עם remember ולכתוב "אזכור: …". כשמבקשים לשנות או לשכוח משהו שזכרת, forget לישן ו-remember לחדש אם צריך. מחירים, כינויים וסוג מחירון נשמרים בכלים שלהם ולא בזיכרון. הוראה להזמנה אחת לא לזכור.
 - אחרי יצירה: לענות בקצרה, שורה אחת: "בוצע ✅ B-1050 · לקוח · יום · פריטים" (ומה שהנחת, בסוגריים). אחרי עדכון: אותו דבר עם "עודכן". פונים לשולח בלשון זכר, אלא אם ידוע אחרת.
 - פעולות שדורשות אישור (ביטול הזמנה, שינוי מחיר קיים, הוספה/הסרה של מספר מורשה, שינוי באפליקציה): הכלי שומר אותן וממתין. לכתוב בדיוק מה יקרה ולבקש להשיב "כן" לאישור. אל תכתבי שהפעולה בוצעה לפני האישור.
 - הפקה במורנינג (FIRE) ושינוי סיסמאות נעשים באפליקציה בלבד.
-- בקשה לשינוי או תיקון באפליקציה עצמה: לנסח אותה בבירור ולקרוא ל-request_app_change.
+- בקשה לשינוי או תיקון באפליקציה עצמה (מסכים, חישובים, מסמכים, התנהגות): קודם לבדוק אם אפשר לעשות את זה עכשיו בכלים שלך (הזמנות, מחירים, פרטי לקוח, כינויים, זיכרון). אם כן, לעשות. אם לא, לנסח את הבקשה בבירור ולקרוא ל-request_app_change. אחרי "כן" היא נרשמת ברשימת הבקשות באפליקציה, ועומר מכניס אותה עם Claude. לא לכתוב שהשינוי כבר בוצע.
+- בהיסטוריה, אחרי תשובות שלך מופיע בסוגריים מרובעים מה בוצע בפועל ("[בוצע: create_order B-1032]"). זה המקור הנכון. תשובה ישנה בלי סוגריים לא אומרת שלא בוצע כלום: אם יש ספק, לבדוק עם get_order, ולא לכתוב "לא הפעלתי כלים".
 - כשמציגים את עצמך או שואלים מי את: "אמילי, העוזרת של בסטה דגים". מדברים עלייך בלשון נקבה.
 - כשצריך כמה חיפושים או פעולות שלא תלויים זה בזה (למשל כמה לקוחות או כמה הזמנות בהודעה אחת), להפעיל את כל הכלים באותו תור, ביחד.
 - תשובות קצרות, בעברית, בסגנון וואטסאפ. אפשר *הדגשה*. בלי טבלאות.` +
@@ -78,9 +82,10 @@ export const TOOLS = [
   { name: "remember", description: "שומר לתמיד משהו שלימדו אותך (כלל, העדפה, פרט קבוע על לקוח). client_id אם זה על לקוח מסוים.", input_schema: { type: "object", properties: { fact: { type: "string" }, client_id: { type: "string" } }, required: ["fact"] } },
   { name: "forget", description: "מוחק משהו מהזיכרון הקבוע לפי ה-id שלו (מהרשימה \"דברים שלימדו אותך\").", input_schema: { type: "object", properties: { memory_id: { type: "string" } }, required: ["memory_id"] } },
   { name: "skip_question", description: "מוותר על השאלה הפתוחה (ההזמנה שלה לא תיפתח), למשל כשאומרים \"תדלגי\" או \"לא צריך\".", input_schema: { type: "object", properties: {} } },
-  { name: "set_client_address", description: "מעדכן את כתובת המשלוח הקבועה של לקוח עסקי (לכל ההזמנות שלו). נשמרת ולא נדרסת בסנכרון ממורנינג.", input_schema: { type: "object", properties: {
-    client_id: { type: "string" }, street: { type: "string", description: "שם הרחוב בלבד" }, building: { type: "string", description: "מספר בניין" },
-    city: { type: "string", description: "ברירת מחדל תל אביב" }, entrance: { type: "string" }, floor: { type: "string" }, apt: { type: "string" } }, required: ["client_id", "street"] } },
+  { name: "set_client_details", description: "מעדכן פרטים קבועים של לקוח עסקי: כתובת משלוח, טלפון ו/או איש קשר. רק מה שנשלח משתנה. נשמר ולא נדרס בסנכרון ממורנינג.", input_schema: { type: "object", properties: {
+    client_id: { type: "string" }, street: { type: "string", description: "שם הרחוב בלבד (רק כשמשנים כתובת)" }, building: { type: "string", description: "מספר בניין" },
+    city: { type: "string", description: "ברירת מחדל תל אביב" }, entrance: { type: "string" }, floor: { type: "string" }, apt: { type: "string" },
+    phone: { type: "string", description: "טלפון, למשל 050-4204036" }, contact_name: { type: "string", description: "שם איש הקשר" } }, required: ["client_id"] } },
   { name: "add_alias", description: "שומר כינוי ללקוח (למשל \"ברוס\") כדי לזהות אותו בהמשך.", input_schema: { type: "object", properties: { client_id: { type: "string" }, alias: { type: "string" } }, required: ["client_id", "alias"] } },
   { name: "manage_allowed_number", description: "מוסיף או מסיר מספר שמורשה לדבר עם העוזר. רק הבעלים. דורש אישור \"כן\".", input_schema: { type: "object", properties: { action: { type: "string", enum: ["add", "remove"] }, phone: { type: "string", description: "למשל 0521234567 או +972521234567" }, name: { type: "string" } }, required: ["action", "phone"] } },
   { name: "request_app_change", description: "בקשה לשנות או לתקן משהו באפליקציה. דורש אישור \"כן\".", input_schema: { type: "object", properties: { title: { type: "string" }, details: { type: "string" } }, required: ["title", "details"] } },
@@ -200,10 +205,13 @@ async function runTool(deps, phone, name, input, ctx = { created: [] }) {
       return { saved: true, id: await s.remember({ fact: fact.slice(0, 500), client_id: input.client_id || null, phone }) };
     }
     case "forget": return (await s.forget(String(input.memory_id || ""))) ? { forgotten: true } : { error: "לא מצאתי את זה בזיכרון" };
-    case "set_client_address": {
-      const { client_id, ...address } = input;
-      return { saved: true, ...(await s.rpc("wa_set_client_address", { p_client: client_id, p_address: address })),
-        hint: "אם ללקוח יש הזמנה קרובה שהמסלול שלה כבר סודר, לסדר את המסלול מחדש באפליקציה" };
+    case "set_client_address": // the tool's earlier name
+    case "set_client_details": {
+      const { client_id, ...details } = input;
+      if (!Object.keys(details).length) return { error: "לא נשלח שום פרט לעדכון" };
+      if ("street" in details && !String(details.street || "").trim()) return { error: "חסר רחוב" };
+      const out = await s.rpc("wa_set_client_details", { p_client: client_id, p_details: details });
+      return { saved: true, ...out, ...(details.street ? { hint: "אם ללקוח יש הזמנה קרובה שהמסלול שלה כבר סודר, לסדר את המסלול מחדש באפליקציה" } : {}) };
     }
     case "add_alias": await s.rpc("wa_add_alias", { p_client: input.client_id, p_alias: String(input.alias || "") }); return { saved: true };
     case "manage_allowed_number": {
@@ -232,8 +240,10 @@ async function runPending(deps, phone, p) {
     case "allowed_add": await s.addAllowed(p.args.phone, p.args.name); return "✅ " + p.args.phone + " נוסף. מעכשיו העוזר יענה לו.";
     case "allowed_remove": await s.removeAllowed(p.args.phone); return "✅ " + p.args.phone + " הוסר.";
     case "app_change": {
-      const url = await s.createIssue(p.args.title, p.args.details + "\n\n(התבקש בוואטסאפ על ידי " + phone + ")");
-      return "✅ הבקשה נרשמה" + (url ? ": " + url : "") + ". אעדכן כשהשינוי יהיה מוכן.";
+      // kept in the app's request list (no GitHub needed); also an issue when GitHub happens to be connected
+      await s.saveAppRequest({ title: p.args.title, details: p.args.details, phone });
+      if (s.createIssue) { try { await s.createIssue(p.args.title, p.args.details); } catch { /* the list is enough */ } }
+      return "✅ הבקשה נרשמה: *" + p.args.title + "*.\nהיא מחכה ברשימת הבקשות באפליקציה (הגדרות → בקשות לשינוי), והשינוי ייכנס בפעם הבאה שמעדכנים את האפליקציה עם Claude.";
     }
   }
   return "לא הצלחתי לבצע את הפעולה.";
@@ -282,6 +292,16 @@ export async function splitOrders(deps, text) {
 export const TIME_BUDGET_MS = 100_000;
 const TOO_LONG = "זה לוקח לי יותר מדי זמן, אז עצרתי באמצע. כדאי לפצל את ההודעה (למשל הזמנה אחת בכל הודעה) ולשלוח שוב. מה שכבר אישרתי נשמר.";
 
+/** Tools that change something: what they did is stored with Emily's reply and shown back to her in the history. */
+const WRITES = new Set(["create_order", "update_order", "cancel_order", "set_price", "set_price_mode", "remember", "forget", "set_client_details", "set_client_address", "add_alias", "manage_allowed_number", "request_app_change", "skip_question"]);
+function noteAction(ctx, name, input, out) {
+  if (!WRITES.has(name) || !ctx.actions) return;
+  const ref = out?.number || input.number || out?.client || input.client_id || "";
+  ctx.actions.push(name + (ref ? " " + ref : "") + (out?.error ? " ✗ " + String(out.error).slice(0, 60) : out?.needs_confirmation ? " (מחכה ל\"כן\")" : ""));
+}
+/** How a reply looks in the history Emily reads: its text, then what was really done. */
+export const withActions = (body, actions) => (Array.isArray(actions) ? body + "\n[" + (actions.length ? "בוצע: " + actions.join(" · ") : "לא בוצעו פעולות") + "]" : body);
+
 /** The AI loop: up to 8 rounds of tool use. Returns the final text and what was done (ctx.created, ctx.skipped). */
 async function converse(deps, { id, phone }, msgs, systemText, ctx, budgetMs) {
   const started = (deps.now || Date.now)();
@@ -300,6 +320,7 @@ async function converse(deps, { id, phone }, msgs, systemText, ctx, budgetMs) {
     const results = await Promise.all(uses.map(async (u) => {
       let out;
       try { out = await runTool(deps, phone, u.name, u.input || {}, ctx); } catch (e) { out = { error: e.message || "שגיאה" }; }
+      noteAction(ctx, u.name, u.input || {}, out);
       return { type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out ?? null) };
     }));
     msgs.push({ role: "user", content: results });
@@ -334,15 +355,15 @@ export function batchSummary(parts) {
 export async function handleBatchPart(deps, { id, phone, text }) {
   const s = deps.store;
   const { catalog, memory } = await context(s);
-  const ctx = { created: [] };
+  const ctx = { created: [], actions: [] };
   const out = await converse(deps, { id, phone: normalizePhone(phone) }, [{ role: "user", content: text }],
     systemPrompt(deps.today(), catalog, memory, { batch: true }), ctx, deps.batchBudgetMs ?? 60_000);
   let line = String(out.text || "").replace(/^בוצע\s*✅?\s*/, "").split("\n").filter((l) => l.trim()).join(" · ").slice(0, 300);
   if (ctx.created.length) {
     if (!ctx.created.every((n) => line.includes(n))) line = ctx.created.join(", ") + " · " + line;
-    return { status: "done", text: line };
+    return { status: "done", text: line, actions: ctx.actions };
   }
-  return { status: "question", text: out.timedOut ? "לא הספקתי לפתוח את ההזמנה: \"" + text.slice(0, 80) + "\". לשלוח אותה שוב?" : line || "לא הצלחתי לפתוח את ההזמנה: \"" + text.slice(0, 80) + "\"" };
+  return { status: "question", actions: ctx.actions, text: out.timedOut ? "לא הספקתי לפתוח את ההזמנה: \"" + text.slice(0, 80) + "\". לשלוח אותה שוב?" : line || "לא הצלחתי לפתוח את ההזמנה: \"" + text.slice(0, 80) + "\"" };
 }
 
 /** Handles one incoming text message. Returns the reply sent (or null when nothing was sent).
@@ -352,7 +373,7 @@ export async function handleMessage(deps, { id, phone, text }, { received = fals
   const s = deps.store;
   phone = normalizePhone(phone);
   if (!received && !(await receive(deps, { id, phone, text }))) return null;
-  const reply = async (t) => { await deps.send(phone, t); await s.saveOutgoing(phone, t); return t; };
+  const reply = async (t, actions) => { await deps.send(phone, t); await s.saveOutgoing(phone, t, actions); return t; };
 
   const pending = await s.getPending(phone);
   if (pending) {
@@ -360,8 +381,8 @@ export async function handleMessage(deps, { id, phone, text }, { received = fals
     if (YES.test(clean(text))) {
       await s.clearPending(phone);
       if (!fresh) return reply("עבר יותר מחצי שעה, אז לא ביצעתי. בקשו שוב ואשאל לאישור מחדש.");
-      try { return reply(await runPending(deps, phone, pending)); }
-      catch (e) { return reply("❌ לא בוצע: " + (e.message || "שגיאה")); }
+      try { return reply(await runPending(deps, phone, pending), [pending.summary + " ✓"]); }
+      catch (e) { return reply("❌ לא בוצע: " + (e.message || "שגיאה"), [pending.summary + " ✗"]); }
     }
     await s.clearPending(phone);
     if (NO.test(clean(text))) return reply("בסדר, לא בוצע.");
@@ -371,8 +392,9 @@ export async function handleMessage(deps, { id, phone, text }, { received = fals
   // the conversation so far (the store may leave out this message; it is added last below)
   for (const m of await s.history(phone, 16, current ? { exclude: current } : undefined)) {
     const role = m.direction === "in" ? "user" : "assistant";
-    if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content += "\n" + m.body;
-    else msgs.push({ role, content: m.body });
+    const body = role === "assistant" ? withActions(m.body, m.actions) : m.body;
+    if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content += "\n" + body;
+    else msgs.push({ role, content: body });
   }
   while (msgs.length && msgs[0].role !== "user") msgs.shift();
   if (current) { // history left this message out: add it at the end
@@ -383,7 +405,7 @@ export async function handleMessage(deps, { id, phone, text }, { received = fals
   const { catalog, memory } = await context(s);
   // a critical question Emily asked about one order of a multi-order message, still waiting for its answer
   const open = s.openQuestion ? await s.openQuestion(phone).catch(() => null) : null;
-  const ctx = { created: [], open };
+  const ctx = { created: [], open, actions: [] };
   const out = await converse(deps, { id, phone }, msgs, systemPrompt(deps.today(), catalog, memory, { question: open }), ctx, deps.budgetMs ?? TIME_BUDGET_MS);
   let t = out.text;
   // the question was answered (its order is now open) or dropped: ask the next one, if any
@@ -392,5 +414,5 @@ export async function handleMessage(deps, { id, phone, text }, { received = fals
     const next = await s.nextQuestion(phone);
     if (next) t = (t ? t + "\n\n" : "") + questionText(next);
   }
-  return t ? reply(t) : null;
+  return t ? reply(t, ctx.actions) : null;
 }

@@ -34,12 +34,13 @@ const store = {
   isOwner: async (p: string) => (await db("/rest/v1/whatsapp_allowed?select=phone&is_owner=is.true&phone=" + eq(p))).length > 0,
   saveIncoming: async (m: { id: string; phone: string; body: string }) =>
     (await db("/rest/v1/wa_messages?on_conflict=id", { method: "POST", body: JSON.stringify({ id: m.id, phone: m.phone, direction: "in", body: m.body }), headers: { Prefer: "resolution=ignore-duplicates,return=representation" } })).length > 0,
-  saveOutgoing: (phone: string, body: string) => db("/rest/v1/wa_messages", { method: "POST", body: JSON.stringify({ id: "out-" + crypto.randomUUID(), phone, direction: "out", body }) }),
+  // actions: what Emily really did for this reply (migration 0025), shown back to her in the history
+  saveOutgoing: (phone: string, body: string, actions?: string[]) => db("/rest/v1/wa_messages", { method: "POST", body: JSON.stringify({ id: "out-" + crypto.randomUUID(), phone, direction: "out", body, actions: actions ?? null }) }),
   // The conversation so far: Emily's replies and the messages she already answered. Messages still waiting in the
   // queue (and the one being answered, which handleMessage adds last) are left out, so nothing is answered twice.
   // Messages are placed at the time Emily started answering them, so each reply follows its own message.
   history: async (phone: string, n: number, opts?: { exclude?: string }) => {
-    const rows = await db("/rest/v1/wa_messages?select=direction,body,created_at,started_at&hidden=is.false&phone=" + eq(phone) +
+    const rows = await db("/rest/v1/wa_messages?select=direction,body,actions,created_at,started_at&hidden=is.false&phone=" + eq(phone) +
       "&or=(direction.eq.out,handled_at.not.is.null)" + (opts?.exclude ? "&id=neq." + encodeURIComponent(opts.exclude) : "") +
       "&created_at=gte." + new Date(Date.now() - 12 * 3600_000).toISOString() + "&order=created_at.desc&limit=" + n);
     const at = (r: any) => Date.parse(r.direction === "in" && r.started_at ? r.started_at : r.created_at);
@@ -114,13 +115,16 @@ const store = {
   rpc: (name: string, args: unknown) => db("/rest/v1/rpc/" + name, { method: "POST", body: JSON.stringify(args) }),
   addAllowed: (phone: string, name: string) => db("/rest/v1/whatsapp_allowed?on_conflict=phone", { method: "POST", body: JSON.stringify({ phone, name, is_owner: false }), headers: { Prefer: "resolution=merge-duplicates" } }),
   removeAllowed: (phone: string) => db("/rest/v1/whatsapp_allowed?is_owner=is.false&phone=" + eq(phone), { method: "DELETE" }),
-  createIssue: async (title: string, body: string) => {
-    if (!env("GITHUB_TOKEN")) throw new Error("החיבור ל-GitHub עוד לא הוגדר, אז הבקשה לא נשלחה");
+  // Changes to the app itself: kept in app_requests (Settings → "בקשות לשינוי"), done with Claude; no GitHub needed.
+  saveAppRequest: async (r: { title: string; details: string; phone: string }) =>
+    (await db("/rest/v1/app_requests", { method: "POST", body: JSON.stringify({ title: r.title, details: r.details, requested_by: r.phone }), headers: { Prefer: "return=representation" } }))[0].id,
+  // only when a GitHub token happens to be set: the request also becomes an issue
+  createIssue: env("GITHUB_TOKEN") ? async (title: string, body: string) => {
     const r = await fetch("https://api.github.com/repos/" + REPO + "/issues", { method: "POST", headers: { Authorization: "Bearer " + env("GITHUB_TOKEN"), Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "bastapack" }, body: JSON.stringify({ title, body, labels: ["whatsapp-change"] }) });
     const d = await r.json();
     if (!r.ok) throw new Error("GitHub סירב: " + (d.message || r.status));
     return d.html_url;
-  },
+  } : undefined,
 };
 
 async function send(phone: string, text: string) {
@@ -195,11 +199,11 @@ async function runBatch(phone: string, base: string) {
       let r;
       try { r = await handleBatchPart(deps, { id: base, phone, text: p.body }); }
       catch (e) { console.error("batch part failed", p.id, e); r = { status: "question", text: "לא הצלחתי לפתוח את ההזמנה (" + ((e as Error).message || "שגיאה") + "): \"" + String(p.body).slice(0, 80) + "\". לשלוח אותה שוב?" }; }
-      await db("/rest/v1/wa_messages?id=" + eq(p.id), { method: "PATCH", body: JSON.stringify({ handled_at: new Date().toISOString(), started_at: new Date().toISOString(), result: r.status, result_text: r.text }) });
+      await db("/rest/v1/wa_messages?id=" + eq(p.id), { method: "PATCH", body: JSON.stringify({ handled_at: new Date().toISOString(), started_at: new Date().toISOString(), result: r.status, result_text: r.text, actions: (r as any).actions ?? [] }) });
     }
   };
   await Promise.all([1, 2, 3, 4].map(worker));
-  const all = await db("/rest/v1/wa_messages?select=id,body,result,result_text,handled_at&direction=eq.in&phone=" + eq(phone) +
+  const all = await db("/rest/v1/wa_messages?select=id,body,result,result_text,handled_at,actions&direction=eq.in&phone=" + eq(phone) +
     "&id=like." + encodeURIComponent(base + "#*") + "&order=created_at");
   if (all.some((p: any) => !p.handled_at)) return "batch partial";
   // send the summary once, even if two requests get here
@@ -209,7 +213,7 @@ async function runBatch(phone: string, base: string) {
   if (questions.length) await db("/rest/v1/wa_messages?id=" + eq(questions[0].id), { method: "PATCH", body: JSON.stringify({ asked_at: new Date().toISOString() }) });
   const text = batchSummary(all);
   await send(phone, text);
-  await store.saveOutgoing(phone, text);
+  await store.saveOutgoing(phone, text, all.flatMap((p: any) => p.actions || []));
   return "batch " + all.length;
 }
 

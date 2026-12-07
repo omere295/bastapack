@@ -177,6 +177,7 @@ async function fire(orderId: string) {
     }
     const doc = await morning("/documents", {
       type: 200, lang: "he", currency: "ILS", vatType: 0, date: today,
+      rounding: true, // the owner (04/12/2026): restaurants are charged in whole shekels; morning rounds the total
       description: "הזמנה " + o.number, remarks: "הזמנה " + o.number + " · " + (o.pickup ? "איסוף עצמי" : "משלוח") + " · " + o.delivery_date,
       client: { id: c.morning_id },
       income,

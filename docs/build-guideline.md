@@ -120,6 +120,7 @@ New → Packed → Fired (Business only). Deleted orders go to "נמחקו לא�
   4. deploys
   5. "undo" restores the previous version
   Every change is logged with the original message.
+  Current state (07/12/2026): steps 3–5 are not automated yet. After YES the request is saved in the app (Settings → "בקשות לשינוי", table `app_requests`) and done in the next work session with Claude. Data changes (orders, prices, client address/phone/contact, aliases, memory) are not app changes: the assistant does them itself with its own tools.
 - Cancel and delete need YES. FIRE needs confirmation in the chat. Only the owner can change allowed numbers. It cannot change logins.
 
 ## Phases

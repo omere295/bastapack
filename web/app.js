@@ -966,6 +966,15 @@ function renderSettings() {
   h += '<div class="panel" id="emily-memory"><h2>מה אמילי זוכרת</h2><p>דברים שלימדו את אמילי בוואטסאפ. היא פועלת לפיהם תמיד, עד שאומרים לה לשכוח או מסירים כאן.</p>' +
     (mem.length ? '<div class="tscroll"><table class="t"><tbody>' + mem.map((m) => "<tr><td>" + esc(m.fact) + (m.clients?.business_name ? ' <span class="chip">' + esc(m.clients.business_name) + "</span>" : "") + '</td><td class="num muted">' + esc(String(m.created_at || "").slice(0, 10).split("-").reverse().join("/")) + '</td><td><button class="linkbtn danger" data-act="mem-del:' + m.id + '">הסרה</button></td></tr>').join("") + "</tbody></table></div>"
       : '<p class="muted">עוד לא לימדו אותה כלום. כותבים לה למשל: "תזכרי ש…".</p>') + "</div>";
+  const reqs = D.requests || [], openReqs = reqs.filter((r) => r.status === "open"), doneReqs = reqs.filter((r) => r.status !== "open").slice(0, 8);
+  const dmy = (t) => esc(String(t || "").slice(0, 10).split("-").reverse().join("/"));
+  h += '<div class="panel" id="app-requests"><h2>בקשות לשינוי' + (openReqs.length ? ' <span class="chip warn">' + openReqs.length + " פתוחות</span>" : "") + "</h2>" +
+    "<p>שינויים באפליקציה עצמה שביקשו מאמילי בוואטסאפ. הם נכנסים לאפליקציה בפעם הבאה שעובדים עליה עם Claude.</p>" +
+    (openReqs.length ? '<div class="tscroll"><table class="t"><tbody>' + openReqs.map((r) => "<tr><td><b>" + esc(r.title) + "</b>" + (r.details && r.details !== r.title ? '<div class="muted">' + esc(r.details) + "</div>" : "") + '</td><td class="num muted">' + dmy(r.created_at) +
+      '</td><td><button class="linkbtn" data-act="req-done:' + r.id + '">בוצע</button> · <button class="linkbtn danger" data-act="req-decline:' + r.id + '">ביטול</button></td></tr>').join("") + "</tbody></table></div>"
+      : '<p class="muted">אין בקשות פתוחות. כותבים לאמילי למשל: "תוסיפי לאפליקציה…".</p>') +
+    (doneReqs.length ? '<details><summary class="muted">טופלו לאחרונה (' + doneReqs.length + ")</summary><ul>" + doneReqs.map((r) => "<li>" + (r.status === "done" ? "✓ " : "✕ ") + esc(r.title) + (r.note ? ' <span class="muted">· ' + esc(r.note) + "</span>" : "") +
+      ' <span class="muted num">' + dmy(r.done_at) + '</span> <button class="linkbtn" data-act="req-open:' + r.id + '">פתיחה מחדש</button></li>').join("") + "</ul></details>" : "") + "</div>";
   h += '<div class="panel"><h2>לקוחות עסקיים</h2><p>אפשר גם להוסיף לקוח ידנית. כדי להפיק לו תעודות משלוח הוא צריך להיות קיים גם במורנינג.</p>' +
     '<div class="rowform"><div class="field"><label for="cl-b">שם העסק</label><input id="cl-b"></div><div class="field"><label for="cl-c">איש קשר</label><input id="cl-c"></div><div class="field"><label for="cl-p">טלפון</label><input id="cl-p" dir="ltr"></div></div>' +
     '<div class="rowform"><div class="field"><label for="cl-l">שם החברה</label><input id="cl-l"></div><div class="field"><label for="cl-h">ח.פ.</label><input id="cl-h" dir="ltr"></div><div class="field"><label for="cl-city">עיר</label><input id="cl-city"></div><div class="field"><label for="cl-st">רחוב ומספר</label><input id="cl-st"></div><button class="btn small sea" data-act="client-add">הוספה</button></div>';
@@ -1081,7 +1090,8 @@ function renderOrderForm(m) {
     if (!isNew && v.caddr) {
       // the client's delivery address: saved on the client, for all his orders, and kept by the morning sync
       h += '<p style="grid-column:1/-1;margin:8px 0 0"><b>כתובת הלקוח</b> <span class="muted">(לכל ההזמנות שלו, נשמרת גם אחרי סנכרון ממורנינג)</span></p>' + fld("f-ccity", "עיר", v.caddr.city) + fld("f-cstreet", "רחוב", v.caddr.street) + fld("f-cbuilding", "מספר בניין", v.caddr.building) +
-        fld("f-centrance", "כניסה", v.caddr.entrance) + fld("f-cfloor", "קומה", v.caddr.floor) + fld("f-capt", "דירה", v.caddr.apt);
+        fld("f-centrance", "כניסה", v.caddr.entrance) + fld("f-cfloor", "קומה", v.caddr.floor) + fld("f-capt", "דירה", v.caddr.apt) +
+        fld("f-ccontact", "איש קשר", v.ccontact) + fld("f-cphone", "טלפון הלקוח", v.cphone);
     }
   }
   h += "</div>";
@@ -1111,7 +1121,7 @@ function syncForm() {
   if (m.kind === "private") Object.assign(v, { customer_name: gv("f-name"), phone: gv("f-phone"), pickup: gv("f-type") === "pickup", delivery_date: gv("f-date"), time_window: gv("f-window"), city: gv("f-city"), street: gv("f-street"), building: gv("f-building"), entrance: gv("f-entrance"), floor: gv("f-floor"), apt: gv("f-apt") });
   else {
     Object.assign(v, { client_id: gv("f-client") || null, delivery_date: gv("f-date"), pickup: gv("f-pick") === "1" });
-    if (v.caddr && document.getElementById("f-cstreet")) v.caddr = { city: gv("f-ccity"), street: gv("f-cstreet"), building: gv("f-cbuilding"), entrance: gv("f-centrance"), floor: gv("f-cfloor"), apt: gv("f-capt") };
+    if (v.caddr && document.getElementById("f-cstreet")) { v.caddr = { city: gv("f-ccity"), street: gv("f-cstreet"), building: gv("f-cbuilding"), entrance: gv("f-centrance"), floor: gv("f-cfloor"), apt: gv("f-capt") }; v.cphone = gv("f-cphone"); v.ccontact = gv("f-ccontact"); }
   }
   if (!m.id) m.rows.forEach((r, i) => { r.p = gv("r-p-" + i); r.a = gv("r-a-" + i); if (m.kind === "business") r.c = gv("r-c-" + i); });
 }
@@ -1120,7 +1130,7 @@ function openForm(kind, id) {
   if (id) {
     const o = byId(id);
     values = kind === "private" ? { customer_name: o.customer_name, phone: o.phone, pickup: o.pickup, delivery_date: o.delivery_date, time_window: o.time_window, ...(o.address || {}) } : { client_id: o.client_id, delivery_date: o.delivery_date, pickup: o.pickup };
-    if (kind === "business") values.caddr = { ...(client(o.client_id).address || {}) };
+    if (kind === "business") { const c = client(o.client_id); values.caddr = { ...(c.address || {}) }; values.cphone = c.phone || ""; values.ccontact = c.contact_name || ""; }
   } else {
     if (kind === "business" && !D.clients.length) { toast("אין עדיין לקוחות עסקיים. הוסיפו לקוח בהגדרות."); return; }
     const d = nextDeliveryDay(TODAY(), { inclusive: true, holidays: holidays() });
@@ -1154,12 +1164,18 @@ async function saveForm() {
     const differs = (x, y) => [...new Set([...Object.keys(x), ...Object.keys(y)])].some((k) => (x[k] || "") !== (y[k] || ""));
     const addrChanged = m.kind === "business" && ca && v.client_id === byId(m.id).client_id && differs(clean(ca), clean(was));
     if (addrChanged && !String(ca.street || "").trim()) return err("לכתובת הלקוח צריך לפחות רחוב");
+    // phone / contact name of the client: also kept by the morning sync (migration 0025)
+    const sameClient = m.kind === "business" && ca && v.client_id === byId(m.id).client_id, cl = client(v.client_id);
+    const contactPatch = {};
+    if (sameClient && (v.cphone || "").trim() !== (cl.phone || "")) contactPatch.phone = (v.cphone || "").trim() || null;
+    if (sameClient && (v.ccontact || "").trim() !== (cl.contact_name || "")) contactPatch.contact_name = (v.ccontact || "").trim() || null;
+    if (contactPatch.phone && !/^\+?[\d\s-]{9,16}$/.test(contactPatch.phone)) return err("מספר הטלפון של הלקוח לא תקין");
     ui.modal = null;
     await act(async () => {
       await B.rpc("update_order", { p_order: m.id, p });
       if (prices.length) await B.upsertClientPrices(prices);
-      if (addrChanged) await B.updateClient(v.client_id, { address: { ...clean(ca), city: clean(ca).city || "תל אביב" } });
-    }, { okToast: addrChanged ? "נשמר. כתובת הלקוח עודכנה" : "נשמר" });
+      if (addrChanged || Object.keys(contactPatch).length) await B.updateClient(v.client_id, { ...contactPatch, ...(addrChanged ? { address: { ...clean(ca), city: clean(ca).city || "תל אביב" } } : {}) });
+    }, { okToast: addrChanged || Object.keys(contactPatch).length ? "נשמר. פרטי הלקוח עודכנו" : "נשמר" });
     return;
   }
   const rows = m.rows.filter((r) => r.p);
@@ -1348,6 +1364,9 @@ document.addEventListener("click", (e) => {
       break;
     }
     case "mem-del": act(() => B.forgetMemory(b), { okToast: "הוסר מהזיכרון של אמילי" }); break;
+    case "req-done": act(() => B.setRequestStatus(b, "done"), { okToast: "הבקשה סומנה כבוצעה" }); break;
+    case "req-decline": act(() => B.setRequestStatus(b, "declined"), { okToast: "הבקשה בוטלה" }); break;
+    case "req-open": act(() => B.setRequestStatus(b, "open"), { okToast: "הבקשה פתוחה שוב" }); break;
     case "m-ok": { const run = modalRun; ui.modal = null; modalRun = null; render(); if (run) run(); break; }
     case "m-csv": runCSV(); break;
     case "m-copy": { const ta = document.getElementById("csvtext"); try { navigator.clipboard.writeText(ta.value).then(() => toast("הועתק"), () => { ta.select(); toast("סמנו והעתיקו ידנית"); }); } catch { ta.select(); } break; }

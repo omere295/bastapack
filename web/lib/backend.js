@@ -82,7 +82,7 @@ export class SupabaseBackend {
   async loadAll(sinceDate) {
     const admin = this.role === "admin";
     const q = (t, s) => this._req("/rest/v1/" + t + s);
-    const [orders, products, clients, holidays, settings, prices, review, memory, deliveries] = await Promise.all([
+    const [orders, products, clients, holidays, settings, prices, review, memory, deliveries, requests] = await Promise.all([
       q("orders", "?select=*,order_items(*)&or=(delivery_date.gte." + sinceDate + ",status.eq.new)&order=delivery_date,number"),
       q("products", "?select=*&order=name"),
       this._all("/rest/v1/clients?select=*&order=business_name"),
@@ -92,8 +92,9 @@ export class SupabaseBackend {
       admin ? q("email_inbox", "?select=id,gmail_id,received_at,subject,problem,parsed&status=eq.review&order=received_at.desc") : Promise.resolve([]),
       admin ? q("assistant_memory", "?select=id,fact,client_id,taught_by,created_at,clients(business_name)&deleted_at=is.null&order=created_at") : Promise.resolve([]),
       q("deliveries", "?select=*&delivered_at=gte." + sinceDate),
+      admin ? q("app_requests", "?select=*&order=created_at.desc&limit=60") : Promise.resolve([]),
     ]);
-    return { orders, products, clients, holidays, settings, prices, review, memory, deliveries };
+    return { orders, products, clients, holidays, settings, prices, review, memory, deliveries, requests };
   }
 
   /** Reads every row of a list, 1000 at a time (the server returns at most 1000 per request). */
@@ -172,6 +173,8 @@ export class SupabaseBackend {
     return this._req("/rest/v1/client_prices?on_conflict=client_id,product_id", { method: "POST", body: rows, prefer: "resolution=merge-duplicates" });
   }
   addClient(row) { return this._req("/rest/v1/clients", { method: "POST", body: row, prefer: "return=representation" }); }
+  /** A change request Emily recorded (migration 0025): status done / declined / open again. */
+  setRequestStatus(id, status) { return this._req("/rest/v1/app_requests?id=eq." + id, { method: "PATCH", body: { status, done_at: status === "open" ? null : new Date().toISOString() } }); }
   forgetMemory(id) { return this._req("/rest/v1/assistant_memory?id=eq." + id, { method: "PATCH", body: { deleted_at: new Date().toISOString() } }); }
   updateClient(id, patch) { return this._req("/rest/v1/clients?id=eq." + id, { method: "PATCH", body: patch }); }
   addProduct(row) { return this._req("/rest/v1/products", { method: "POST", body: row }); }

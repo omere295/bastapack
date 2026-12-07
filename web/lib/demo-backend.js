@@ -84,7 +84,8 @@ export function demoSeed(today = todayIL()) {
       address: { city: "תל אביב-יפו", street: "בן יהודה", building: "120" }, delivery_fee: 30, total: 342,
       items: [{ name: "פילה סלמון נורווגי לפי משקל", count: 2, price: 155, kg: 1, note: "", option: "" }, { name: "פילה לברק טרי", count: 1, price: 52, kg: 0.22, note: "", option: "" }] } }];
   const memory = [{ id: "mem-1", fact: "למסעדת הנמל תמיד לנקות ולפלט את הדג", client_id: "c1", taught_by: "+972500000001", created_at: "2026-11-20T09:00:00Z", deleted_at: null }];
-  return { deliveries: [], files: {}, memory, review, orders, products: clone([...PRODUCTS, ...BIZ_PRODUCTS]), clients, prices, holidays: [], settings: [{ key: "route_end", value: "shop" }, { key: "shop_address", value: "מקווה ישראל 22, תל אביב" }], log: [], seq: { b: 1004, m: 501 } };
+  const requests = [{ id: "req-1", title: "כפתור הדפסה בדף משלוחים", details: "להוסיף כפתור שמדפיס את רשימת העצירות", requested_by: "+972500000001", status: "open", note: null, created_at: "2026-12-06T09:00:00Z", done_at: null }];
+  return { deliveries: [], files: {}, memory, requests, review, orders, products: clone([...PRODUCTS, ...BIZ_PRODUCTS]), clients, prices, holidays: [], settings: [{ key: "route_end", value: "shop" }, { key: "shop_address", value: "מקווה ישראל 22, תל אביב" }], log: [], seq: { b: 1004, m: 501 } };
 }
 
 export class DemoBackend {
@@ -110,6 +111,7 @@ export class DemoBackend {
       prices: admin ? this.db.prices : [],
       review: admin ? this.db.review.filter((r) => r.status === "review") : [],
       deliveries: this.db.deliveries,
+      requests: admin ? clone(this.db.requests) : [],
       memory: admin ? this.db.memory.filter((m) => !m.deleted_at).map((m) => ({ ...m, clients: m.client_id ? { business_name: this.db.clients.find((c) => c.id === m.client_id)?.business_name } : null })) : [],
     });
   }
@@ -321,6 +323,7 @@ export class DemoBackend {
     }
   }
   /** Removes one thing Emily was taught (soft, like the real table). */
+  async setRequestStatus(id, status) { this._admin(); const r = this.db.requests.find((x) => x.id === id); if (r) { r.status = status; r.done_at = status === "open" ? null : new Date().toISOString(); } }
   async forgetMemory(id) { this._admin(); const m = this.db.memory.find((x) => x.id === id); if (m) m.deleted_at = new Date().toISOString(); }
   async upsertClientPrices(rows) { this._admin(); rows.forEach((r) => this._setPrice(r.client_id, r.product_id, r.price)); }
   async addClient(row) { this._admin(); const c = { id: "c-" + uid(), aliases: [], active: true, address: {}, ...row }; this.db.clients.push(c); return [c]; }
@@ -328,6 +331,7 @@ export class DemoBackend {
     this._admin();
     const c = this.db.clients.find((x) => x.id === id);
     if (patch.address && JSON.stringify(patch.address) !== JSON.stringify(c.address)) c.address_manual = true; // same as the trigger (0023)
+    if (("phone" in patch && patch.phone !== c.phone) || ("contact_name" in patch && patch.contact_name !== c.contact_name)) c.phone_manual = true; // 0025
     Object.assign(c, patch);
   }
   async addProduct(row) { this._admin(); if (this.db.products.some((p) => p.catalog === "private" && p.name === row.name)) fail("מוצר בשם הזה כבר קיים"); this.db.products.push({ id: "p-" + uid(), active: true, catalog: "private", ...row }); }
