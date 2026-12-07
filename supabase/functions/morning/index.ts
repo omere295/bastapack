@@ -2,7 +2,9 @@
 //   {action: "test"}                 → checks the API key works (reads one client, changes nothing)
 //   {action: "sync_clients"}         → copies business clients from morning into the app
 //   {action: "sync_items"}           → copies morning's item list (פריטים) into the app as the business product catalog
-//   {action: "fire", order_id}       → creates a delivery note (תעודת משלוח, type 200) for a packed Business order
+//   {action: "fire", order_id}       → creates a delivery note (תעודת משלוח, type 200) for a packed Business order;
+//                                      morning emails it to the client's emails in morning
+//   {action: "doc_pdf", order_id}    → the order's delivery note as a PDF file (staff and admin), to open, download or share
 //   {action: "price_history", client_id} → the last price the client paid for each business product (past year's documents)
 // The two sync actions also run on a schedule (pg_cron, migration 0014). Those calls, and Emily's price_history calls,
 // carry x-cron-key, checked in the database.
@@ -10,6 +12,8 @@
 // Optional MORNING_ENV=sandbox to use morning's practice environment.
 // API: token from api.morning.co/idp/v1/oauth/token (OAuth client credentials, valid 1 hour);
 //      everything else on api.greeninvoice.co.il/api/v1.
+
+import { businessTotal, perUnitKgOf, priceForTotal, FEE_NAME, FEE_SKU, SHIP_NAME } from "../_shared/money.js";
 
 const SANDBOX = Deno.env.get("MORNING_ENV") === "sandbox";
 const TOKEN_URL = SANDBOX ? "https://api.sandbox.morning.dev/idp/v1/oauth/token" : "https://api.morning.co/idp/v1/oauth/token";
@@ -159,37 +163,59 @@ async function fire(orderId: string) {
     if (missing.length) throw new UserError("חסר מחיר (ללקוח וגם במורנינג) עבור: " + missing.join(", "));
     if (items.some((i: any) => !i.confirmed)) throw new UserError("יש פריטים בלי משקל סופי");
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date());
-    const income: any[] = items.map((i: any) => ({
-      description: i.name, quantity: Number(i.final_amount), price: priceOf[i.product_id], currency: "ILS", vatType: 0,
-      // linked to the morning item when the product came from morning, so morning's item reports include it
-      ...(i.products?.morning_item_id ? { itemId: i.products.morning_item_id } : {}), ...(i.products?.sku ? { catalogNum: i.products.sku } : {}),
-    }));
-    // Handling and packing fee (אגרה טיפול ואריזה, SKU 000): per kg of the order's weighed items, at the client's price
-    // or the regular one, unless the fee is already a line of the order. Same rule as handlingFee() in web/lib/money.js.
-    // Found by name: in this morning account "משלוח" has the same code 000 (wrong item on delivery note 27300, 02/12/2026).
-    const fee = (await db("/rest/v1/products?select=id,name,morning_item_id,sku,list_price&catalog=eq.business&active=is.true&sku=eq.000"))
-      .find((p: any) => String(p.name).startsWith("אגרה"));
-    if (fee && !items.some((i: any) => i.product_id === fee.id)) {
-      const kg = Math.round(items.filter((i: any) => i.unit === "kg").reduce((s: number, i: any) => s + Number(i.final_amount), 0) * 1000) / 1000;
-      const price = priceOf[fee.id] ?? (fee.list_price != null ? Number(fee.list_price) : null);
-      if (kg > 0 && price != null) income.push({ description: fee.name, quantity: kg, price, currency: "ILS", vatType: 0,
-        ...(fee.morning_item_id ? { itemId: fee.morning_item_id } : {}), catalogNum: fee.sku });
-    }
+
+    // The same money rules as the app (web/lib/money.js, copied to _shared/money.js): whole-shekel line totals, the
+    // handling and packing fee (אגרה טיפול ואריזה, SKU 000) per kg incl. boxes of pieces (oysters), and ₪50 delivery
+    // under ₪1,200 before VAT. Fee and delivery items are found by name: in this morning account both have code 000.
+    const catalog = await db("/rest/v1/products?select=id,name,morning_item_id,sku,list_price,box_units,box_kg&catalog=eq.business&active=is.true");
+    const fee = catalog.find((p: any) => p.sku === FEE_SKU && String(p.name).startsWith(FEE_NAME));
+    const ship = catalog.find((p: any) => String(p.name).trim() === SHIP_NAME);
+    for (const p of [fee, ship]) if (p && priceOf[p.id] == null && p.list_price != null) priceOf[p.id] = Number(p.list_price);
+    const bt = businessTotal(items, priceOf, fee?.id ?? null, { perUnitKg: perUnitKgOf(catalog), pickup: o.pickup, shipProductId: ship?.id ?? null });
+    const ref = (p: any) => ({ ...(p?.morning_item_id ? { itemId: p.morning_item_id } : {}), ...(p?.sku ? { catalogNum: p.sku } : {}) });
+    const line = (description: string, quantity: number, total: number, price: number, p: any) =>
+      ({ description, quantity, price: priceForTotal(quantity, total, price), currency: "ILS", vatType: 0, ...ref(p) });
+    const income: any[] = items.map((i: any) => line(i.name, Number(i.final_amount), bt.lines[i.id], priceOf[i.product_id], i.products));
+    if (bt.fee) income.push(line(fee.name, bt.fee.kg, bt.fee.amount, bt.fee.price, fee));
+    if (bt.shipping) income.push(line(ship.name, 1, bt.shipping.amount, bt.shipping.price, ship));
+
+    // morning emails the document to these addresses (the client's emails in morning)
+    let emails: string[] = [];
+    try { const mc = await morning("/clients/" + c.morning_id); emails = (mc?.emails || []).map((e: any) => String(e).trim()).filter((e: string) => /.+@.+\..+/.test(e)); } catch { /* sent without email */ }
     const doc = await morning("/documents", {
       type: 200, lang: "he", currency: "ILS", vatType: 0, date: today,
-      rounding: true, // the owner (04/12/2026): restaurants are charged in whole shekels; morning rounds the total
+      rounding: true, // the owner (04/12/2026): restaurants are charged in whole shekels
       description: "הזמנה " + o.number, remarks: "הזמנה " + o.number + " · " + (o.pickup ? "איסוף עצמי" : "משלוח") + " · " + o.delivery_date,
-      client: { id: c.morning_id },
+      client: { id: c.morning_id, ...(emails.length ? { emails } : {}) },
+      attachment: emails.length > 0,
       income,
     });
     let url = doc?.url?.he || doc?.url?.origin || doc?.files?.downloadLinks?.he || null;
     if (!url && doc?.id) { try { const l = await morning("/documents/" + doc.id + "/download/links"); url = l?.he || l?.origin || null; } catch { /* link is optional */ } }
     await rpc("finish_fire", { p_order: orderId, p_doc_id: String(doc.id), p_doc_number: String(doc.number ?? ""), p_doc_url: url });
-    return { number: doc.number, url };
+    await db("/rest/v1/orders?id=eq." + orderId, { method: "PATCH", body: JSON.stringify({ morning_doc_emailed: emails.join(", ") }) }).catch(() => {});
+    // lines morning did not keep in whole shekels (if it cut a 4-decimal price), so the owner can be told
+    const notWhole = (doc?.income || []).filter((l: any) => { const a = Number(l.amount ?? Number(l.quantity) * Number(l.price)); return Math.abs(a - Math.round(a)) > 0.004; }).map((l: any) => l.description);
+    return { number: doc.number, url, emailed: emails, total: bt.total, not_whole: notWhole };
   } catch (e) {
     await rpc("release_fire", { p_order: orderId }).catch(() => {});
     throw e;
   }
+}
+
+/** The order's delivery note as a PDF (fresh link from morning each time; the stored link can expire). */
+async function docPdf(orderId: string) {
+  const [o] = await db("/rest/v1/orders?id=eq." + encodeURIComponent(orderId) + "&select=number,morning_doc_id,morning_doc_number,morning_doc_url");
+  if (!o?.morning_doc_id) throw new UserError("להזמנה אין תעודת משלוח במורנינג");
+  let url: string | null = null;
+  try { const l = await morning("/documents/" + o.morning_doc_id + "/download/links"); url = l?.he || l?.origin || null; } catch { url = o.morning_doc_url; }
+  if (!url) url = o.morning_doc_url;
+  if (!url) throw new UserError("מורנינג לא החזיר קישור לתעודה");
+  const res = await fetch(url);
+  if (!res.ok) throw new UserError("לא הצלחנו להוריד את התעודה ממורנינג (" + res.status + ")");
+  return new Response(await res.arrayBuffer(), { headers: { ...cors, "Content-Type": "application/pdf",
+    "Content-Disposition": 'inline; filename="delivery-note-' + encodeURIComponent(o.morning_doc_number || o.number) + '.pdf"', "X-Doc-Url": url,
+    "Access-Control-Expose-Headers": "X-Doc-Url" } });
 }
 
 Deno.serve(async (req) => {
@@ -198,7 +224,12 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json({ error: "בקשה לא תקינה" }, 400); }
   const cron = !!req.headers.get("x-cron-key") && ["sync_items", "sync_clients", "price_history"].includes(body?.action)
     && (await rpc("check_cron_key", { p_key: req.headers.get("x-cron-key") }).catch(() => false)) === true;
-  if (!cron && roleOf(req) !== "admin") return json({ error: "פעולה למנהל בלבד" }, 403);
+  const role = roleOf(req);
+  if (body?.action === "doc_pdf" && (role === "admin" || role === "employee") && body.order_id) {
+    try { return await docPdf(String(body.order_id)); }
+    catch (e) { return json({ error: e instanceof UserError ? e.message : "שגיאה: " + (e as Error).message }, e instanceof UserError ? 400 : 500); }
+  }
+  if (!cron && role !== "admin") return json({ error: "פעולה למנהל בלבד" }, 403);
   try {
     if (body.action === "test") { await morning("/clients/search", { page: 1, pageSize: 1 }); return json({ ok: true, sandbox: SANDBOX }); }
     if (body.action === "sync_clients") return json(await syncClients());

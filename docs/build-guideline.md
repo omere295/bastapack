@@ -88,7 +88,9 @@ New → Packed → Fired (Business only). Deleted orders go to "נמחקו לא�
   - price difference per packed Private order
   - estimated/final totals on Business orders
 - **FIRE** (packed Business orders only) creates the morning delivery note from final weights × saved client prices. If a price is missing, it is blocked and names the missing price. On success the order shows "Fired · morning #…" with a link and is locked. An admin can still edit it (02/12/2026): a big red warning explains that the morning note does not change; the order goes back to Packed, the old note number is kept on the order ("נפתחה אחרי הפקה · תעודה #… לבטל במורנינג"), the old note is cancelled in morning by hand, and FIRE makes a new note. An admin can also delete a fired order, after the same red warning.
-- **Bulk:** select per order, per day or the whole section. Delete and CSV export (see decision 13).
+- **Bulk:** select per order, per day or the whole section. Delete, CSV export (see decision 13), and edit (07/12/2026): day, delivery or self-pickup, time window for all selected orders, private and business. Fired orders can move day or become pickup (the note in morning does not change) but keep their time window.
+- **Delivery note** (07/12/2026): FIRE also has morning email the note to the client's emails in morning (shown on the order: "נשלחה במייל ל-…", or that the client has no email). Tapping "הופקה · מורנינג #…" (or "תעודת משלוח" on the order) opens the note with download and share, for staff and admin.
+- **Business money** (07/12/2026): every product line total is rounded to a whole shekel, in the app and on the morning note. Delivery orders under ₪1,200 before VAT get a "משלוח" line of ₪50 (+VAT); pickup orders never; a client price for "משלוח" overrides it (0 = free). The handling fee (אגרה טיפול ואריזה) also counts boxes of pieces by weight: oysters גילארדו and יוטה, a box of 48 = 5.5 kg (admin sets box size and weight per product in Settings). Private price differences are whole shekels too.
 - **Pages:**
   - Price differences (with CSV)
   - Needs review
@@ -130,6 +132,7 @@ New → Packed → Fired (Business only). Deleted orders go to "נמחקו לא�
   5. "undo" restores the previous version
   Every change is logged with the original message.
   Current state (07/12/2026): steps 3–5 are not automated yet. After YES the request is saved in the app (Settings → "בקשות לשינוי", table `app_requests`) and done in the next work session with Claude. Data changes (orders, prices, client address/phone/contact, aliases, memory) are not app changes: the assistant does them itself with its own tools.
+- Emoji are welcome in WhatsApp messages (Emily, the "on the way" template); the app itself has none (07/12/2026).
 - Cancel and delete need YES. FIRE needs confirmation in the chat. Only the owner can change allowed numbers. It cannot change logins.
 
 ## Phases

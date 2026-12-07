@@ -242,7 +242,7 @@ async function progress(day: string) {
 const STOP_SECONDS = 210; // 3.5 minutes at each stop (the owner, 07/12/2026)
 const NOTIFY_BEFORE_MS = 3 * 3600_000;
 const TEMPLATE = "order_on_the_way";
-const TEMPLATE_TEXT = "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות.";
+const TEMPLATE_TEXT = "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות 🐟";
 const GRAPH = "https://graph.facebook.com/" + (Deno.env.get("WHATSAPP_API_VERSION") || "v23.0");
 const WA_TOKEN = Deno.env.get("WHATSAPP_TOKEN") || "";
 const todayIL = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date());

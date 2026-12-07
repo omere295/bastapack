@@ -19,8 +19,9 @@ const PRODUCTS = [
 const BIZ_PRODUCTS = [
   ["פילה סלמון נורווגי", "kg", "101", 120], ["סשימי טונה אדומה", "kg", "102", 340], ["סשימי סלמון", "kg", "103", 175],
   ["פילה לברק", "kg", "104", 190], ["פילה דניס", "kg", "012", 180], ["רוטב פונזו בסטה", "unit", "201", 18],
-  ["משלוח", "kg", "000", 50], ["אגרה טיפול ואריזה", "kg", "000", 1.7],
-].map(([name, unit, sku, list_price]) => ({ id: "b-" + uid(), name, unit, sku, list_price, active: true, catalog: "business", morning_item_id: "demo-item-" + sku }));
+  ["משלוח", "unit", "000", 50], ["אגרה טיפול ואריזה", "kg", "000", 1.7], ["אוייסטר גילארדו", "unit", "026", 14.5],
+].map(([name, unit, sku, list_price]) => ({ id: "b-" + uid(), name, unit, sku, list_price, active: true, catalog: "business", morning_item_id: "demo-item-" + sku,
+  ...(sku === "026" ? { box_units: 48, box_kg: 5.5 } : {}) })); // a box of 48 oysters = 5.5 kg for the handling fee (0028)
 
 export function demoSeed(today = todayIL()) {
   const P = (n) => PRODUCTS.find((p) => p.name === n);
@@ -29,7 +30,7 @@ export function demoSeed(today = todayIL()) {
   let SUN = addDays(today, 1); while (weekday(SUN) !== 0) SUN = addDays(SUN, 1);
   let OVER = addDays(D0, -1); while (weekday(OVER) === 0 || weekday(OVER) === 6) OVER = addDays(OVER, -1);
   const clients = [
-    { id: "c1", business_name: "מסעדת הנמל", contact_name: "יוסי אלון", legal_name: "הנמל הצפוני בע״מ", company_number: "515234871", phone: "052-7781203", address: { city: "תל אביב-יפו", street: "נמל תל אביב, האנגר", building: "12" }, aliases: ["הנמל"] },
+    { id: "c1", email: "orders@hanamal.example", business_name: "מסעדת הנמל", contact_name: "יוסי אלון", legal_name: "הנמל הצפוני בע״מ", company_number: "515234871", phone: "052-7781203", address: { city: "תל אביב-יפו", street: "נמל תל אביב, האנגר", building: "12" }, aliases: ["הנמל"] },
     { id: "c2", business_name: "ביסטרו אלנבי", contact_name: "מאיה רז", legal_name: "א.ר. ביסטרו בע״מ", company_number: "516098432", phone: "054-3320918", address: { city: "תל אביב-יפו", street: "אלנבי", building: "64" }, aliases: [] },
     { id: "c3", business_name: "סושי צפון", contact_name: "אורי קדמי", legal_name: "צפון אוכל יפני בע״מ", company_number: "514877610", phone: "050-9912447", address: { city: "רמת גן", street: "ז׳בוטינסקי", building: "21" }, aliases: [] },
   ].map((c) => ({ morning_id: "demo-" + c.id, active: true, price_mode: "special", ...c }));
@@ -252,7 +253,7 @@ export class DemoBackend {
         if (o.status !== "fired") return null;
         o.previous_docs = [...(o.previous_docs || []), { number: o.morning_doc_number, id: o.morning_doc_id || null, url: o.morning_doc_url || null, fired_at: o.fired_at || null, reopened_at: new Date().toISOString() }];
         this._log("reopened", o, { doc: o.morning_doc_number });
-        o.status = "packed"; o.morning_doc_number = null; o.morning_doc_url = null; o.morning_doc_id = null; o.fired_at = null;
+        o.status = "packed"; o.morning_doc_number = null; o.morning_doc_url = null; o.morning_doc_id = null; o.fired_at = null; o.morning_doc_emailed = null; // trigger in 0028
         return null;
       }
       case "mark_email_handled": {
@@ -296,7 +297,7 @@ export class DemoBackend {
     if (body.action === "progress") return this._progress(body.day);
     if (body.action === "eta") return this._eta();
     this._admin();
-    if (body.action === "eta_setup") { await this.setSetting("eta_template", { name: "order_on_the_way", status: "APPROVED", text: "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות." }); return { status: "APPROVED" }; }
+    if (body.action === "eta_setup") { await this.setSetting("eta_template", { name: "order_on_the_way", status: "APPROVED", text: "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות 🐟" }); return { status: "APPROVED" }; }
     if (body.action === "eta_test") { if ((this.db.settings.find((x) => x.key === "eta_template") || {}).value?.status !== "APPROVED") fail("Meta עוד לא אישרה את נוסח ההודעה"); return { sent: true }; }
     const today = todayIL();
     if (body.day < today) fail("המסלול של היום הזה כבר נעול (יום שעבר, או היום אחרי 22:00), ולכן הסדר לא שונה.");
@@ -340,6 +341,22 @@ export class DemoBackend {
     r.remaining = { after: done[0].order_id, ids, legs, total_seconds: legs.reduce((s, l) => s + l.seconds, 0), total_meters: legs.reduce((s, l) => s + l.meters, 0), computed_at: new Date().toISOString() };
     return clone(r);
   }
+  /** A tiny stand-in PDF for the delivery note (the real one comes from morning). */
+  async deliveryNote(orderId) {
+    const o = this.db.orders.find((x) => x.id === orderId);
+    if (!o || !o.morning_doc_id) fail("להזמנה אין תעודת משלוח במורנינג");
+    const text = "Delivery note " + o.morning_doc_number + " (demo)";
+    const body = "BT /F1 18 Tf 60 760 Td (" + text + ") Tj ET";
+    const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+      "<< /Length " + body.length + " >>\nstream\n" + body + "\nendstream", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+    let pdf = "%PDF-1.4\n"; const offs = [];
+    objs.forEach((x, i) => { offs.push(pdf.length); pdf += (i + 1) + " 0 obj\n" + x + "\nendobj\n"; });
+    const xref = pdf.length;
+    pdf += "xref\n0 " + (objs.length + 1) + "\n0000000000 65535 f \n" + offs.map((n) => String(n).padStart(10, "0") + " 00000 n \n").join("") +
+      "trailer\n<< /Size " + (objs.length + 1) + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF";
+    return { blob: new Blob([pdf], { type: "application/pdf" }), url: "https://example.com/demo-delivery-note-" + o.morning_doc_number + ".pdf" };
+  }
   async morning(body) {
     this._admin();
     if (body.action === "test") return { ok: true, demo: true };
@@ -362,9 +379,12 @@ export class DemoBackend {
         .concat(this.db.products.filter((p) => p.list_price != null).map((p) => p.id));
       const missing = o.order_items.filter((i) => !i.removed_at && !prices.includes(i.product_id)).map((i) => i.name);
       if (missing.length) fail("חסר מחיר (ללקוח וגם במורנינג) עבור: " + missing.join(", "));
-      o.status = "fired"; o.morning_doc_number = String(40000 + this.db.log.length); o.morning_doc_url = null;
+      o.status = "fired"; o.morning_doc_number = String(40000 + this.db.log.length); o.morning_doc_url = null; o.morning_doc_id = "demo-doc-" + o.morning_doc_number;
+      // morning emails the note to the client's emails in morning; in the demo only clients with an email field get it
+      const c = this.db.clients.find((x) => x.id === o.client_id);
+      o.morning_doc_emailed = c && c.email ? c.email : "";
       this._log("fired", o, { doc: o.morning_doc_number });
-      return { number: o.morning_doc_number, url: null };
+      return { number: o.morning_doc_number, url: null, emailed: o.morning_doc_emailed ? [o.morning_doc_emailed] : [], not_whole: [] };
     }
     fail("פעולה לא מוכרת");
   }

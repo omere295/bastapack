@@ -366,3 +366,8 @@ label.btn.photo { display: inline-flex; cursor: pointer; }
   .prep .t { font-size: 12px; }
   .prep .t th, .prep .t td { padding: 7px 3px; }
 }
+
+/* delivery note (תעודת משלוח) from morning */
+.chip.doclink { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.pdfview { width: 100%; height: min(70vh, 720px); border: 1px solid var(--line, #ddd); border-radius: 8px; background: #fff; margin: 8px 0; }
+.mact a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }

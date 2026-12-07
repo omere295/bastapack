@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { todayIL, addDays, weekday, isDeliveryDay, isOpenDay, nextDeliveryDay, dayParts, dayLabel } from "../web/lib/days.js";
-import { privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, handlingFee, parseAmount, formatShekel, round2 } from "../web/lib/money.js";
+import { privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, handlingFee, parseAmount, formatShekel, round2, lineTotal, wholeShekel, priceForTotal, perUnitKgOf } from "../web/lib/money.js";
+import { readFileSync } from "node:fs";
 import { buildCsv, csvCell } from "../web/lib/csv.js";
 
 // ---------- days ----------
@@ -42,7 +43,7 @@ test("private price per kg = line price ÷ ordered kg", () => {
 
 test("private difference for extra and missing weight", () => {
   assert.equal(privateItemDiff(tuna), 21);                                     // +50 g × ₪420
-  assert.equal(privateItemDiff({ ...tuna, final_amount: 0.38 }), -8.4);        // −20 g
+  assert.equal(privateItemDiff({ ...tuna, final_amount: 0.38 }), -8);          // −20 g = −₪8.40, whole shekels
   assert.equal(privateItemDiff({ ...tuna, confirmed: false }), 0);             // not weighed yet
 });
 
@@ -62,7 +63,11 @@ test("business total uses client prices and lists missing ones", () => {
     { product_id: "c", name: "פונזו", unit: "unit", ordered_count: 6 },
     { product_id: "d", name: "הוסר", unit: "kg", ordered_kg: 1, removed_at: "x" },
   ];
-  assert.deepEqual(businessTotal(items, { a: 128, b: 360 }), { total: 1507.2, missing: ["פונזו"], fee: null });
+  const t = businessTotal(items, { a: 128, b: 360 });
+  assert.equal(t.total, 787 + 720);                                            // 6.15 × 128 = 787.20 → 787
+  assert.deepEqual(t.missing, ["פונזו"]);
+  assert.equal(t.fee, null);
+  assert.equal(t.shipping, null, "no delivery line without the delivery product");
 });
 
 test("amount parsing accepts commas and rejects bad input", () => {
@@ -97,13 +102,55 @@ test("business handling fee: per kg of weighed items, final weight once packed",
     { product_id: "fillet", unit: "kg", ordered_kg: null, ordered_count: 4, confirmed: false }, // pieces, not weighed yet
     { product_id: "gone", unit: "kg", ordered_kg: 9, removed_at: "2026-12-01" },
   ];
-  assert.deepEqual(handlingFee(items, "fee", 1.7), { kg: 3.65, price: 1.7, amount: 6.21 });
+  assert.deepEqual(handlingFee(items, "fee", 1.7), { kg: 3.65, price: 1.7, amount: 6 });
   assert.equal(handlingFee([...items, { product_id: "fee", unit: "kg", ordered_kg: 3 }], "fee", 1.7), null, "not twice when it is already a line");
   assert.equal(handlingFee(items, "fee", null), null);
   assert.equal(handlingFee([{ product_id: "sauce", unit: "unit", ordered_count: 2 }], "fee", 1.7), null, "no weighed items, no fee");
   const t = businessTotal(items.slice(0, 2), { salmon: 100, tuna: 200, fee: 1.7 }, "fee");
-  assert.equal(t.total, 215 + 300 + 6.21);
-  assert.deepEqual(t.fee, { kg: 3.65, price: 1.7, amount: 6.21 });
+  assert.equal(t.total, 215 + 300 + 6);
+  assert.deepEqual(t.fee, { kg: 3.65, price: 1.7, amount: 6 });
+});
+
+test("product line totals are whole shekels", () => {
+  assert.equal(lineTotal(1.234, 89.9), 111);                   // 110.94
+  assert.equal(lineTotal(0.45, 99), 45);                       // 44.55
+  assert.equal(lineTotal(1, 12.5), 13);                        // halves go up
+  assert.equal(wholeShekel(-8.4), -8);
+  assert.equal(wholeShekel(-0.4), 0);
+});
+
+test("the price sent to morning makes each document line come out in whole shekels", () => {
+  for (const [q, p] of [[1.234, 89.9], [3.45, 128], [6.15, 128], [0.45, 99], [12.345, 47.5], [48, 14.5], [27.85, 33.3], [2.05, 1.7]]) {
+    const total = lineTotal(q, p), price = priceForTotal(q, total, p);
+    assert.equal(round2(q * price), total, q + " × " + price);
+    assert.ok(Math.abs(price - p) <= 0.5 / q + 0.04, "price stays close: " + price + " for " + p);
+  }
+  assert.equal(priceForTotal(48, 696, 14.5), 14.5, "already whole: the price is kept");
+});
+
+test("oysters: a box of 48 counts as 5.5 kg for the handling fee", () => {
+  const per = perUnitKgOf([{ id: "oy", box_units: 48, box_kg: 5.5 }, { id: "sauce" }]);
+  assert.deepEqual(Object.keys(per), ["oy"]);
+  const items = [{ product_id: "oy", unit: "unit", ordered_count: 96 }, { product_id: "salmon", unit: "kg", ordered_kg: 2 }];
+  assert.equal(handlingFee(items, "fee", 1.7, per).kg, 13);    // 2 boxes = 11 kg + 2 kg salmon
+  assert.equal(handlingFee([{ product_id: "oy", unit: "unit", ordered_count: 48, confirmed: true, final_amount: 48 }], "fee", 1.7, per).amount, 9); // 5.5 × 1.7 = 9.35
+});
+
+test("business delivery: ₪50 under ₪1,200 before VAT, not for pickup, not twice", () => {
+  const items = [{ id: "1", product_id: "salmon", unit: "kg", ordered_kg: 10 }];
+  const o = (extra = {}) => businessTotal(items, { salmon: 100, ...extra }, null, { shipProductId: "ship" });
+  assert.deepEqual(o().shipping, { price: 50, amount: 50 });
+  assert.equal(o().total, 1050);
+  assert.equal(o().subtotal, 1000);
+  assert.equal(businessTotal(items, { salmon: 120 }, null, { shipProductId: "ship" }).shipping, null, "₪1,200 exactly: no delivery fee");
+  assert.equal(businessTotal(items, { salmon: 100 }, null, { shipProductId: "ship", pickup: true }).shipping, null, "pickup");
+  assert.equal(o({ ship: 30 }).shipping.amount, 30, "the client's own delivery price wins");
+  assert.equal(o({ ship: 0 }).shipping, null, "a client price of 0 means free delivery");
+  assert.equal(businessTotal([...items, { id: "2", product_id: "ship", unit: "unit", ordered_count: 1 }], { salmon: 100, ship: 50 }, null, { shipProductId: "ship" }).shipping, null, "already a line");
+});
+
+test("the morning function uses the same money rules as the app", () => {
+  assert.equal(readFileSync(new URL("../supabase/functions/_shared/money.js", import.meta.url), "utf8"), readFileSync(new URL("../web/lib/money.js", import.meta.url), "utf8"));
 });
 
 import { prepSummary } from "../web/lib/prep.js";

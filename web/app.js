@@ -6,7 +6,7 @@ import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, LOGINS, REFRESH_MS } from "./co
 import { SupabaseBackend } from "./lib/backend.js";
 import { DemoBackend } from "./lib/demo-backend.js";
 import { todayIL, addDays, weekday, isDeliveryDay, isOpenDay, nextDeliveryDay, dayParts, dayLabel, upcomingOpenDays, TZ } from "./lib/days.js";
-import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, FEE_SKU, FEE_NAME, formatShekel as nis, parseAmount, round2 } from "./lib/money.js";
+import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, businessTotal, perUnitKgOf, FEE_SKU, FEE_NAME, SHIP_NAME, SHIP_UNDER, formatShekel as nis, parseAmount, round2 } from "./lib/money.js";
 import { buildCsv } from "./lib/csv.js";
 import { metres, firstRouteDay, routeLocked, deliveryBlock, routeLegs } from "./lib/route.js";
 import { imagesToPdf, sha256Hex, canonicalJson } from "./lib/pdf.js";
@@ -65,7 +65,10 @@ function clientMatches(q, limit = 25) {
 /** The handling and packing fee item (אגרה טיפול ואריזה, SKU 000 in morning), added per kg to business orders. */
 // found by name too: in morning "משלוח" has the same code 000
 const feeProduct = () => (D.products || []).find((p) => p.catalog === "business" && p.sku === FEE_SKU && String(p.name).startsWith(FEE_NAME) && p.active !== false) || null;
-const bizTotal = (o) => businessTotal(o.order_items, bizPrices(o.client_id), (feeProduct() || {}).id || null);
+/** The delivery item (משלוח, also code 000 in morning): ₪50 on business delivery orders under ₪1,200 before VAT. */
+const shipProduct = () => (D.products || []).find((p) => p.catalog === "business" && String(p.name).trim() === SHIP_NAME && p.active !== false) || null;
+const bizTotal = (o) => businessTotal(o.order_items, bizPrices(o.client_id), (feeProduct() || {}).id || null,
+  { perUnitKg: perUnitKgOf(D.products), pickup: o.pickup, shipProductId: (shipProduct() || {}).id || null });
 const feeName = () => (feeProduct() || {}).name || "אגרה טיפול ואריזה";
 
 let toastTimer = null;
@@ -361,7 +364,7 @@ function renderHistCard(o) {
   let h = '<article class="card hcard ' + (open ? "open" : "") + (o.status === "new" ? "" : " packed") + '" id="hcard-' + o.id + '"><div class="ch nosel"><button class="info" data-act="htoggle:' + o.id + '" aria-expanded="' + open + '"><span class="l1">' +
     '<span class="onum num">' + (o.kind === "private" ? "#" : "") + esc(o.number) + '</span><span class="oname">' + esc(c ? c.business_name : o.customer_name) + "</span>" +
     '<span class="chip ' + (o.status === "new" ? "warn" : "ok") + '">' + (HIST_STATUS[o.status] || esc(o.status)) + "</span>" + (o.pickup ? '<span class="chip pick">איסוף עצמי</span>' : "") +
-    (o.morning_doc_number ? '<span class="chip sea num">מורנינג #' + esc(o.morning_doc_number) + "</span>" : "") + deliveredChip(o) + onWayChip(o) + '</span><span class="l2"><span>' + its.length + " פריטים</span></span></button></div>";
+    (o.morning_doc_number ? '<span class="chip sea num' + (o.morning_doc_id ? ' doclink" data-act="docpdf:' + o.id + '" title="פתיחת תעודת המשלוח' : "") + '">מורנינג #' + esc(o.morning_doc_number) + "</span>" : "") + deliveredChip(o) + onWayChip(o) + '</span><span class="l2"><span>' + its.length + " פריטים</span></span></button></div>";
   if (open) h += '<div class="hitems">' + its.map((it) => '<div class="hitem"><span>' + esc(it.name) + (it.note ? ' <span class="muted">(' + esc(it.note) + ")</span>" : "") + '</span><span class="num">' +
     (it.added_during_packing ? "נוסף באריזה" : it.unit === "kg" && it.ordered_kg == null && it.ordered_count ? "הוזמנו " + fmt(Number(it.ordered_count)) + " יח׳" : "הוזמן " + amtText(it, orderedAmount(it) || 0)) + (it.confirmed ? " · נארז " + amtText(it, it.final_amount) : "") + "</span></div>").join("") + "</div>";
   if (open && isAdmin() && delivered(o.id)) h += '<div class="rowform hproof"><button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button></div>';
@@ -384,7 +387,7 @@ function renderCard(o) {
     const c = client(o.client_id);
     l1 = '<span class="onum num">' + esc(o.number) + '</span><span class="oname">' + esc(c.business_name) + "</span>" +
       (o.pickup ? '<span class="chip pick">איסוף עצמי</span>' : "") +
-      (isFired(o) ? '<span class="chip sea num">הופקה · מורנינג #' + esc(o.morning_doc_number) + (prevDoc(o) ? " (במקום #" + esc(prevDoc(o)) + ")" : "") + "</span>"
+      (isFired(o) ? '<span class="chip sea num doclink" data-act="docpdf:' + o.id + '" title="פתיחת תעודת המשלוח">הופקה · מורנינג #' + esc(o.morning_doc_number) + (prevDoc(o) ? " (במקום #" + esc(prevDoc(o)) + ")" : "") + "</span>"
         : prevDoc(o) ? '<span class="chip warn num">נפתחה אחרי הפקה · תעודה #' + esc(prevDoc(o)) + " לבטל במורנינג</span>" : "") + deliveredChip(o) + onWayChip(o);
     l2 = (c.contact_name ? "<span>" + esc(c.contact_name) + "</span>" : "") + '<span class="ph num">' + esc(c.phone || "") + "</span>" + (o.pickup ? "" : "<span>" + esc(fullAddr(dAddr(o))) + (oneTime(o) ? " (לפעם הזו)" : "") + "</span>");
     if (c.legal_name || c.company_number) l3 = '<span class="l3 num">' + esc(c.legal_name || "") + (c.company_number ? " · ח.פ. " + esc(c.company_number) : "") + "</span>";
@@ -403,6 +406,7 @@ function renderBody(o) {
   const editing = ui.editing.has(o.id);
   const locked = isFired(o);
   let h = '<div class="body ' + (ui.opening === o.id ? "opening" : "") + '"><div class="items">';
+  const bt = o.kind === "business" && isAdmin() ? bizTotal(o) : null;
   for (const it of items(o)) {
     const key = o.id + ":" + it.id;
     const p = unitPrice(o, it);
@@ -413,7 +417,7 @@ function renderBody(o) {
         : "הוזמן " + kg(it.ordered_kg || 0) + " ק״ג")
       : (siteQty ? "" : "הוזמנו " + fmt(Number(it.ordered_count || 0)) + " יח׳");
     if (it.added_during_packing) meta = "נוסף בעת האריזה";
-    if (isAdmin() && p != null) meta += (meta ? " · " : "") + nis(round2(p)) + (it.unit === "kg" ? "/ק״ג" : "/יח׳");
+    if (isAdmin() && p != null) meta += (meta ? " · " : "") + nis(round2(p)) + (it.unit === "kg" ? "/ק״ג" : "/יח׳") + (bt && bt.lines[it.id] != null ? " = " + nis(bt.lines[it.id]) : "");
     h += '<div class="item"><div><div class="iname">' + esc(it.name) + (it.option ? '<span class="chip opt">' + esc(it.option) + "</span>" : "") +
       (isAdmin() && o.kind === "business" && p == null ? '<span class="chip warn">אין מחיר שמור</span>' : "") + "</div>" +
       siteQty + (meta ? '<div class="imeta num">' + esc(meta) + "</div>" : "") + (it.note ? '<div class="inote">הערת לקוח: ' + esc(it.note) + "</div>" : "") +
@@ -430,10 +434,12 @@ function renderBody(o) {
     h += "</div></div>";
   }
   if (!items(o).length) h += '<div class="empty">אין פריטים</div>';
-  if (o.kind === "business" && isAdmin()) {
-    const fee = bizTotal(o).fee;
+  if (bt) {
+    const fee = bt.fee, ship = bt.shipping;
     if (fee) h += '<div class="item fee"><div><div class="iname">' + esc(feeName()) + '</div><div class="imeta num">' + kg(fee.kg) + " ק״ג × " + nis(fee.price) + " · לפי משקל ההזמנה, נוסף אוטומטית</div></div>" +
       '<div class="wcell"><span class="final num">' + nis(fee.amount) + "</span></div></div>";
+    if (ship) h += '<div class="item fee"><div><div class="iname">' + esc(SHIP_NAME) + '</div><div class="imeta num">הזמנה מתחת ל-' + nis(SHIP_UNDER) + " לפני מע״מ · נוסף אוטומטית</div></div>" +
+      '<div class="wcell"><span class="final num">' + nis(ship.amount) + "</span></div></div>";
   }
   h += "</div>";
   if (editing && !locked) {
@@ -448,10 +454,11 @@ function renderBody(o) {
   h += '<div class="obar">';
   if (o.kind === "business" && !locked) h += '<button class="toggle" data-act="pickup:' + o.id + '" aria-pressed="' + o.pickup + '"><span class="sw"></span>איסוף עצמי</button>';
   if (!locked) h += '<button class="btn small" data-act="edit:' + o.id + '">' + (editing ? "סיום עריכה" : "עריכה") + "</button>";
+  if (locked && o.morning_doc_id) h += '<button class="btn small" data-act="docpdf:' + o.id + '">תעודת משלוח</button>';
   h += '<span class="grow"></span>';
   if (isAdmin()) {
     if (o.kind === "private") { if (isPacked(o)) { const d = orderDiff(o); h += '<span class="total num">הפרש: <b>' + (d ? (d > 0 ? "לחיוב " : "לזיכוי ") + nis(Math.abs(d)) : "אין") + "</b></span>"; } }
-    else { const bt = bizTotal(o); h += '<span class="total num">סה״כ ' + (isPacked(o) ? "" : "משוער") + ": <b>" + nis(bt.total) + "</b>" + (bt.missing.length ? " (חסרים מחירים)" : "") + "</span>"; }
+    else { h += '<span class="total num">סה״כ ' + (isPacked(o) ? "" : "משוער") + ": <b>" + nis(bt.total) + "</b>" + (bt.missing.length ? " (חסרים מחירים)" : "") + "</span>"; }
     if (locked) h += '<button class="btn small" data-act="reopen:' + o.id + '" style="color:var(--danger)">עריכה</button>';
     else h += '<button class="btn small" data-act="details:' + o.id + '">פרטי הזמנה</button>';
     h += '<button class="btn small" data-act="del:' + o.id + '" style="color:var(--danger)">מחיקה</button>';
@@ -464,12 +471,94 @@ function renderBody(o) {
   return h + "</div>";
 }
 
+/** The delivery note PDF (from morning) open in the "doc" window, as an object URL. */
+let docUrl = null;
+const docName = (o) => "תעודת-משלוח-" + ((o && (o.morning_doc_number || o.number)) || "") + ".pdf";
+function openDocPdf(id) {
+  if (docUrl) { URL.revokeObjectURL(docUrl); docUrl = null; }
+  ui.modal = { type: "doc", id, loading: true, wide: true }; render();
+  B.deliveryNote(id).then(({ blob, url }) => {
+    if (!ui.modal || ui.modal.type !== "doc" || ui.modal.id !== id) return;
+    docUrl = URL.createObjectURL(blob); Object.assign(ui.modal, { loading: false, blob, link: url }); render();
+  }).catch((e) => { if (ui.modal && ui.modal.type === "doc") { ui.modal.loading = false; ui.modal.err = e.message; render(); } });
+}
+function renderDocModal(m) {
+  const o = findOrder(m.id) || {};
+  let h = '<h3 id="m-title">תעודת משלוח' + (o.morning_doc_number ? " #" + esc(o.morning_doc_number) : "") + "</h3>" +
+    '<p class="muted">' + esc(o.number || "") + (o.client_id && client(o.client_id) ? " · " + esc(client(o.client_id).business_name) : "") +
+    (o.morning_doc_emailed ? " · נשלחה במייל ל-" + esc(o.morning_doc_emailed) : o.morning_doc_emailed === "" ? " · לא נשלחה במייל (ללקוח אין מייל במורנינג)" : "") + "</p>";
+  if (m.loading) h += '<p class="muted">טוען את התעודה ממורנינג…</p>';
+  else if (m.err) h += '<div class="msg bad">' + esc(m.err) + "</div>";
+  // shown inside the window only where the browser can show PDFs there (not on Android phones); the buttons work everywhere
+  else if (navigator.pdfViewerEnabled) h += '<iframe class="pdfview" title="תעודת משלוח" src="' + docUrl + '"></iframe>';
+  else h += '<p class="msg info">התעודה מוכנה. אפשר להוריד, לשתף או לפתוח אותה.</p>';
+  h += '<div class="mact">';
+  if (!m.loading && !m.err) h += '<a class="btn primary" href="' + docUrl + '" download="' + esc(docName(o)) + '">הורדה</a>' +
+    '<button class="btn" data-act="doc-share">שיתוף</button><a class="btn" href="' + docUrl + '" target="_blank" rel="noopener">פתיחה בחלון</a>';
+  return h + '<button class="btn" data-act="m-close">סגירה</button></div>';
+}
+function shareDoc() {
+  const m = ui.modal, o = findOrder(m.id) || {}, name = docName(o);
+  const file = m.blob ? new File([m.blob], name, { type: "application/pdf" }) : null;
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: name }).catch(() => {});
+  else if (navigator.share && m.link) navigator.share({ title: name, url: m.link }).catch(() => {});
+  else if (m.link && navigator.clipboard) navigator.clipboard.writeText(m.link).then(() => toast("הקישור לתעודה הועתק"), () => toast("אפשר להוריד את התעודה ולשלוח אותה"));
+  else toast("השיתוף לא נתמך בדפדפן הזה. אפשר להוריד את התעודה ולשלוח אותה");
+}
+
+/** Bulk edit (admin): day, delivery or pickup, time window for all selected orders. */
+function renderBulkEdit(m) {
+  const sel = m.ids.map(findOrder).filter(Boolean), fired = sel.filter(isFired);
+  return '<h3 id="m-title">עריכת ' + sel.length + " הזמנות</h3><p>שדה שנשאר \"ללא שינוי\" לא משתנה.</p>" +
+    '<div class="grid2"><div class="field"><label for="be-date">יום</label><select id="be-date"><option value="">ללא שינוי</option>' + dateOptions(null).replace(/ selected/g, "") + "</select></div>" +
+    '<div class="field"><label for="be-type">משלוח / איסוף</label><select id="be-type"><option value="">ללא שינוי</option><option value="delivery">משלוח</option><option value="pickup">איסוף עצמי</option></select></div>' +
+    '<div class="field"><label for="be-window">חלון זמן</label><input id="be-window" dir="ltr" placeholder="ללא שינוי"></div>' +
+    '<div class="field"><label for="be-wclear"><input type="checkbox" id="be-wclear"> מחיקת חלון הזמן</label></div></div>' +
+    (fired.length ? '<div class="msg bad">' + fired.length + " מההזמנות כבר הופקו במורנינג (" + fired.map((o) => "#" + esc(o.morning_doc_number)).join(", ") + "). העברת יום או שינוי לאיסוף לא משנים את תעודות המשלוח, וחלון הזמן שלהן לא ישתנה.</div>" : "") +
+    (m.errs && m.errs.length ? '<div class="msg bad">לא עודכנו:<br>' + m.errs.map(esc).join("<br>") + "</div>" : "") +
+    '<div class="mact"><button class="btn primary" data-act="m-bulkedit" ' + (ui.busy ? "disabled" : "") + ">" + (ui.busy ? "מעדכן…" : "עדכון") + '</button><button class="btn" data-act="m-close">ביטול</button></div>';
+}
+async function saveBulkEdit() {
+  const m = ui.modal, date = gv("be-date"), type = gv("be-type"), win = gv("be-window"), wclear = document.getElementById("be-wclear")?.checked;
+  if (!date && !type && !win && !wclear) { toast("לא נבחר שום שינוי"); return; }
+  const sel = m.ids.map(findOrder).filter(Boolean), errs = [], days = new Set();
+  let done = 0;
+  ui.busy = true; render();
+  for (const o of sel) {
+    try {
+      const patch = {};
+      if (date && date !== o.delivery_date) patch.delivery_date = date;
+      if (type && (type === "pickup") !== !!o.pickup) patch.pickup = type === "pickup";
+      if (Object.keys(patch).length) { await B.rpc("reschedule_order", { p_order: o.id, p_patch: patch }); days.add(o.delivery_date); if (patch.delivery_date) days.add(date); }
+      if ((win || wclear) && !isFired(o)) await B.rpc("update_order", { p_order: o.id, p: { time_window: wclear ? null : win } });
+      done++;
+    } catch (e) { errs.push(o.number + ": " + e.message); }
+  }
+  ui.busy = false;
+  await reload();
+  // keep the routes of the days that changed right
+  for (const d of days) if (ui.routes[d] && !routeLocked(d, TODAY(), hourIL())) await routeCall(d, { action: "reorder", order: deliverStops(d).map((x) => x.id) }).catch(() => {});
+  if (errs.length) { m.errs = errs; ui.modal = m; render(); toast("עודכנו " + done + " מתוך " + sel.length); }
+  else { ui.modal = null; render(); toast("עודכנו " + done + " הזמנות"); }
+}
+
+/** Box of a product sold by the piece (admin): pieces in a box and its weight, for the handling fee. */
+function renderBoxModal(m) {
+  const p = D.productsById[m.id] || {};
+  return '<h3 id="m-title">ארגז: ' + esc(p.name || "") + "</h3><p>האגרה (טיפול ואריזה) מחושבת לפי ק״ג. כאן קובעים כמה יחידות בארגז וכמה הוא שוקל, וכך כל יחידה נספרת לפי חלקה במשקל הארגז.</p>" +
+    '<div class="grid2"><div class="field"><label for="bx-u">יחידות בארגז</label><input id="bx-u" class="num" inputmode="numeric" dir="ltr" value="' + esc(p.box_units ?? "") + '"></div>' +
+    '<div class="field"><label for="bx-kg">משקל ארגז (ק״ג)</label><input id="bx-kg" class="num" inputmode="decimal" dir="ltr" value="' + esc(p.box_kg != null ? Number(p.box_kg) : "") + '"></div></div>' +
+    (m.err ? '<div class="msg bad">' + esc(m.err) + "</div>" : "") +
+    '<div class="mact"><button class="btn primary" data-act="m-box">שמירה</button>' + (p.box_units ? '<button class="btn" data-act="m-box-clear">בלי ארגז</button>' : "") + '<button class="btn" data-act="m-close">ביטול</button></div>';
+}
+
 function renderBulk() {
   const sel = [...ui.selected].map(byId).filter(Boolean);
   const p = sel.filter((o) => o.kind === "private").length, b = sel.length - p;
   return '<div class="bulk"><div class="wrap"><span class="grow num">נבחרו ' + sel.length + (sel.length ? " (" + p + " פרטיות · " + b + " עסקיות)" : "") + "</span>" +
     '<button class="btn small light" data-act="selclear" ' + (sel.length ? "" : "disabled") + ">ניקוי</button>" +
     '<button class="btn small light" data-act="bulkcsv" ' + (sel.length ? "" : "disabled") + ">ייצוא CSV</button>" +
+    '<button class="btn small light" data-act="bulkedit" ' + (sel.length ? "" : "disabled") + ">עריכה</button>" +
     '<button class="btn small danger" data-act="bulkdel" ' + (sel.length ? "" : "disabled") + ">מחיקה</button></div></div>";
 }
 
@@ -1060,7 +1149,7 @@ function renderSettings() {
   const tplState = !tpl ? "עוד לא נשלח לאישור של Meta" : tpl.status === "APPROVED" ? "✓ מאושר על ידי Meta" : tpl.status === "REJECTED" ? "נדחה על ידי Meta" + (tpl.reason ? " (" + tpl.reason + ")" : "") : "ממתין לאישור של Meta (" + tpl.status + ")";
   h += '<div class="panel" id="eta-msg"><h2>הודעת "ההזמנה בדרך" ללקוחות פרטיים ' + (etaOn ? '<span class="chip ok">פועלת</span>' : '<span class="chip">כבויה</span>') + "</h2>" +
     "<p>כשהנהג בדרך והזמנה של לקוח פרטי נמצאת 3 שעות או פחות ממנו (לפי המסירה האחרונה, תנועה בזמן אמת ו-3.5 דק׳ לכל עצירה), הלקוח מקבל הודעת WhatsApp אחת.</p>" +
-    '<p class="muted">"' + esc((tpl && tpl.text) || "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות.") + '" · ' + esc(tplState) + "</p>" +
+    '<p class="muted">"' + esc((tpl && tpl.text) || "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות 🐟") + '" · ' + esc(tplState) + "</p>" +
     '<div class="msg info">עד ש-Meta מאמתת את העסק, המספר של אמילי יכול לשלוח רק למספרי ניסיון. כדאי להפעיל אחרי האימות.</div>' +
     '<div class="rowform"><button class="btn small ' + (etaOn ? "" : "sea") + '" data-act="eta-toggle">' + (etaOn ? "כיבוי" : "הפעלה") + "</button>" +
     '<button class="btn small" data-act="eta-setup">' + (tpl ? "בדיקת אישור מול Meta" : "שליחת הנוסח לאישור Meta") + "</button>" +
@@ -1090,8 +1179,10 @@ function renderSettings() {
   // products
   const biz = prods.filter((p) => p.catalog === "business");
   h += '<div class="panel"><h2>מוצרים עסקיים (ממורנינג)</h2><p>הרשימה מגיעה מהפריטים במורנינג ומשמשת רק להזמנות עסקיות. מורנינג לא שומר יחידת מידה, אז בדקו שכל מוצר מסומן נכון: ק״ג או יחידה.</p>' +
-    (biz.length ? '<div class="tscroll"><table class="t"><thead><tr><th>מוצר</th><th>מק״ט</th><th>יחידה</th><th>מחיר במורנינג</th><th></th></tr></thead><tbody>' +
-      biz.map((p) => '<tr class="' + (p.active ? "" : "muted") + '"><td>' + esc(p.name) + '</td><td class="num">' + esc(p.sku || "") + '</td><td><div class="seg small" role="group"><button data-act="prod-unit:' + p.id + ':kg" aria-pressed="' + (p.unit === "kg") + '">ק״ג</button><button data-act="prod-unit:' + p.id + ':unit" aria-pressed="' + (p.unit === "unit") + '">יחידה</button></div></td><td class="num">' + (p.list_price != null ? nis(Number(p.list_price)) : "") + "</td><td>" + (p.active ? "" : '<span class="chip warn">נמחק במורנינג</span>') + "</td></tr>").join("") + "</tbody></table></div>"
+    (biz.length ? '<div class="tscroll"><table class="t"><thead><tr><th>מוצר</th><th>מק״ט</th><th>יחידה</th><th>מחיר במורנינג</th><th>ארגז (לאגרה)</th><th></th></tr></thead><tbody>' +
+      biz.map((p) => '<tr class="' + (p.active ? "" : "muted") + '"><td>' + esc(p.name) + '</td><td class="num">' + esc(p.sku || "") + '</td><td><div class="seg small" role="group"><button data-act="prod-unit:' + p.id + ':kg" aria-pressed="' + (p.unit === "kg") + '">ק״ג</button><button data-act="prod-unit:' + p.id + ':unit" aria-pressed="' + (p.unit === "unit") + '">יחידה</button></div></td><td class="num">' + (p.list_price != null ? nis(Number(p.list_price)) : "") + "</td><td>" +
+        (p.unit === "unit" ? (p.box_units ? '<span class="num">' + p.box_units + " יח׳ = " + Number(p.box_kg) + " ק״ג</span> " : "") + '<button class="linkbtn" data-act="prod-box:' + p.id + '">' + (p.box_units ? "שינוי" : "הגדרה") + "</button>" : "") +
+        "</td><td>" + (p.active ? "" : '<span class="chip warn">נמחק במורנינג</span>') + "</td></tr>").join("") + "</tbody></table></div>"
       : '<p class="muted">עדיין לא סונכרנו מוצרים. לחצו "סנכרון מוצרים ממורנינג" למעלה.</p>') + "</div>";
   h += '<div class="panel"><h2>מוצרים מהאתר (הזמנות פרטיות)</h2><p>מחיר באתר משמש לחישוב הפרש כשמוסיפים מוצר בזמן האריזה. היחידה קובעת איך נכנסות הזמנות מהאתר, ושינוי שלה מעדכן גם פריטים שעוד לא נארזו בהזמנות הקרובות.</p>' +
     '<div class="rowform"><div class="field"><label for="pr-n">שם המוצר</label><input id="pr-n"></div><div class="field"><label for="pr-u">יחידה</label><select id="pr-u"><option value="kg">ק״ג</option><option value="unit">יחידה</option></select></div><div class="field"><label for="pr-p">מחיר באתר (₪)</label><input id="pr-p" inputmode="decimal" dir="ltr"></div><button class="btn small sea" data-act="prod-add">הוספה</button></div>' +
@@ -1134,13 +1225,21 @@ function renderModal() {
       (m.err ? '<div class="err">' + esc(m.err) + "</div>" : "") + '<div class="mact"><button class="btn primary" data-act="m-csv">ייצוא</button><button class="btn" data-act="m-close">ביטול</button></div>';
   } else if (m.type === "csvtext") {
     h += '<h3 id="m-title">הקובץ מוכן</h3><p>הדפדפן לא אפשר הורדה. העתיקו את התוכן והדביקו בגיליון.</p><textarea class="csv" id="csvtext" readonly>' + esc(m.text) + '</textarea><div class="mact"><button class="btn primary" data-act="m-copy">העתקה</button><button class="btn" data-act="m-close">סגירה</button></div>';
+  } else if (m.type === "doc") {
+    h += renderDocModal(m);
+  } else if (m.type === "bulkedit") {
+    h += renderBulkEdit(m);
+  } else if (m.type === "box") {
+    h += renderBoxModal(m);
   } else if (m.type === "fire") {
     const o = byId(m.id), c = client(o.client_id), bt = bizTotal(o);
     h += '<h3 id="m-title">הפקת תעודת משלוח במורנינג</h3><p>' + esc(o.number) + " · " + esc(c.business_name) + (c.legal_name ? " · " + esc(c.legal_name) : "") + (c.company_number ? " (ח.פ. " + esc(c.company_number) + ")" : "") + "</p>" +
       '<div class="tscroll"><table class="t"><thead><tr><th>פריט</th><th>כמות</th><th>מחיר</th><th>סה״כ</th></tr></thead><tbody>' +
-      items(o).map((it) => { const p = unitPrice(o, it); const amt = it.confirmed ? it.final_amount : orderedAmount(it); return "<tr><td>" + esc(it.name) + '</td><td class="num">' + amtText(it, amt) + '</td><td class="num">' + (p == null ? '<span class="chip warn">חסר</span>' : nis(p)) + '</td><td class="num">' + (p == null ? "" : nis(round2(amt * p))) + "</td></tr>"; }).join("") +
+      items(o).map((it) => { const p = unitPrice(o, it); const amt = it.confirmed ? it.final_amount : orderedAmount(it); return "<tr><td>" + esc(it.name) + '</td><td class="num">' + amtText(it, amt) + '</td><td class="num">' + (p == null ? '<span class="chip warn">חסר</span>' : nis(p)) + '</td><td class="num">' + (p == null ? "" : nis(bt.lines[it.id])) + "</td></tr>"; }).join("") +
       (bt.fee ? "<tr><td>" + esc(feeName()) + '</td><td class="num">' + kg(bt.fee.kg) + ' ק״ג</td><td class="num">' + nis(bt.fee.price) + '</td><td class="num">' + nis(bt.fee.amount) + "</td></tr>" : "") +
+      (bt.shipping ? "<tr><td>" + esc(SHIP_NAME) + ' <span class="muted">(מתחת ל-' + nis(SHIP_UNDER) + ')</span></td><td class="num">1</td><td class="num">' + nis(bt.shipping.price) + '</td><td class="num">' + nis(bt.shipping.amount) + "</td></tr>" : "") +
       '</tbody></table></div><div class="total num">סה״כ לפני מע״מ: <b>' + nis(bt.total) + "</b></div>" +
+      '<p class="muted">כל שורה מעוגלת לשקל שלם. מורנינג ישלח את התעודה במייל ללקוח, לכתובות המייל שלו במורנינג.</p>' +
       (!isPacked(o) ? '<div class="msg bad">יש לארוז את ההזמנה לפני ההפקה.</div>' : "") +
       (bt.missing.length ? '<div class="msg bad">אין מחיר ללקוח וגם לא מחיר רגיל במורנינג עבור: ' + esc(bt.missing.join(", ")) + '. הוסיפו מחיר ב"פרטי הזמנה".</div>' : "") +
       (!c.morning_id ? '<div class="msg bad">הלקוח לא מקושר למורנינג. הריצו "סנכרון לקוחות ממורנינג" בהגדרות.</div>' : "") +
@@ -1403,6 +1502,19 @@ document.addEventListener("click", (e) => {
       else openConfirm({ title: "למחוק " + sel.length + " הזמנות?", body, ok: "מחיקה", danger: true, run });
       break;
     }
+    case "bulkedit": ui.modal = { type: "bulkedit", ids: [...ui.selected], wide: true }; render(); break;
+    case "m-bulkedit": saveBulkEdit(); break;
+    case "docpdf": openDocPdf(b); break;
+    case "doc-share": shareDoc(); break;
+    case "prod-box": ui.modal = { type: "box", id: b }; render(); break;
+    case "m-box": case "m-box-clear": {
+      const m = ui.modal, clear = a === "m-box-clear";
+      const u = Number(gv("bx-u")), w = Number(String(gv("bx-kg")).replace(",", "."));
+      if (!clear && !(Number.isInteger(u) && u > 0 && w > 0 && w < 200)) { m.err = "הזינו מספר יחידות שלם ומשקל בק״ג"; render(); break; }
+      ui.modal = null;
+      act(() => B.updateProduct(m.id, clear ? { box_units: null, box_kg: null } : { box_units: u, box_kg: w }), { okToast: clear ? "הארגז הוסר" : "נשמר: ארגז = " + u + " יח׳ = " + w + " ק״ג" });
+      break;
+    }
     case "bulkcsv": { const sel = [...ui.selected].map(byId).filter(Boolean); ui.modal = { type: "csv", mode: "orders", wide: true, counts: { private: sel.filter((o) => o.kind === "private").length, business: sel.filter((o) => o.kind === "business").length } }; render(); break; }
     case "diffcsv": ui.modal = { type: "csv", mode: "diffs", wide: true }; render(); break;
     case "restore": act(() => B.rpc("restore_order", { p_order: b }), { okToast: "ההזמנה שוחזרה" }); break;
@@ -1454,7 +1566,11 @@ document.addEventListener("click", (e) => {
     case "m-fire": {
       const m = ui.modal, id = m.id; ui.busy = true; m.err = null; render();
       B.morning({ action: "fire", order_id: id })
-        .then(async (r) => { ui.modal = null; await reload(); toast("תעודת משלוח " + (r.number || "") + " נוצרה במורנינג"); })
+        .then(async (r) => {
+          ui.modal = null; await reload();
+          toast("תעודת משלוח " + (r.number || "") + " נוצרה במורנינג" + (r.emailed && r.emailed.length ? " ונשלחה במייל ל-" + r.emailed.join(", ") : ". ללקוח אין מייל במורנינג, אז היא לא נשלחה במייל") +
+            (r.not_whole && r.not_whole.length ? ". שימו לב: מורנינג לא עיגל את השורות " + r.not_whole.join(", ") : ""));
+        })
         .catch((e) => { if (ui.modal) ui.modal.err = e.message; })
         .finally(() => { ui.busy = false; render(); });
       break;

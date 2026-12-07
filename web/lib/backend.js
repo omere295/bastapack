@@ -169,6 +169,19 @@ export class SupabaseBackend {
     return data;
   }
 
+  /** The order's delivery note (תעודת משלוח) as a PDF from morning: {blob, url}. Staff and admin. */
+  async deliveryNote(orderId) {
+    await this._fresh();
+    let res;
+    try {
+      res = await fetch(this.url + "/functions/v1/morning", {
+        method: "POST", headers: { apikey: this.key, Authorization: "Bearer " + this.session.access_token, "Content-Type": "application/json" }, body: JSON.stringify({ action: "doc_pdf", order_id: orderId }),
+      });
+    } catch { throw new Error("אין חיבור לאינטרנט"); }
+    if (!res.ok) { const data = await res.json().catch(() => ({})); throw new Error(data.error || "לא הצלחנו לפתוח את התעודה"); }
+    return { blob: await res.blob(), url: res.headers.get("X-Doc-Url") };
+  }
+
   upsertClientPrices(rows) {
     return this._req("/rest/v1/client_prices?on_conflict=client_id,product_id", { method: "POST", body: rows, prefer: "resolution=merge-duplicates" });
   }
