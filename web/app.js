@@ -358,7 +358,7 @@ function renderHistCard(o) {
   let h = '<article class="card hcard ' + (open ? "open" : "") + (o.status === "new" ? "" : " packed") + '" id="hcard-' + o.id + '"><div class="ch nosel"><button class="info" data-act="htoggle:' + o.id + '" aria-expanded="' + open + '"><span class="l1">' +
     '<span class="onum num">' + (o.kind === "private" ? "#" : "") + esc(o.number) + '</span><span class="oname">' + esc(c ? c.business_name : o.customer_name) + "</span>" +
     '<span class="chip ' + (o.status === "new" ? "warn" : "ok") + '">' + (HIST_STATUS[o.status] || esc(o.status)) + "</span>" + (o.pickup ? '<span class="chip pick">איסוף עצמי</span>' : "") +
-    (o.morning_doc_number ? '<span class="chip sea num">מורנינג #' + esc(o.morning_doc_number) + "</span>" : "") + deliveredChip(o) + '</span><span class="l2"><span>' + its.length + " פריטים</span></span></button></div>";
+    (o.morning_doc_number ? '<span class="chip sea num">מורנינג #' + esc(o.morning_doc_number) + "</span>" : "") + deliveredChip(o) + onWayChip(o) + '</span><span class="l2"><span>' + its.length + " פריטים</span></span></button></div>";
   if (open) h += '<div class="hitems">' + its.map((it) => '<div class="hitem"><span>' + esc(it.name) + (it.note ? ' <span class="muted">(' + esc(it.note) + ")</span>" : "") + '</span><span class="num">' +
     (it.added_during_packing ? "נוסף באריזה" : it.unit === "kg" && it.ordered_kg == null && it.ordered_count ? "הוזמנו " + fmt(Number(it.ordered_count)) + " יח׳" : "הוזמן " + amtText(it, orderedAmount(it) || 0)) + (it.confirmed ? " · נארז " + amtText(it, it.final_amount) : "") + "</span></div>").join("") + "</div>";
   if (open && isAdmin() && delivered(o.id)) h += '<div class="rowform hproof"><button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button></div>';
@@ -375,15 +375,15 @@ function renderCard(o) {
   if (o.kind === "private") {
     l1 = '<span class="onum num">#' + esc(o.number) + '</span><span class="oname">' + esc(o.customer_name) + "</span>" +
       (o.pickup ? '<span class="chip pick">איסוף עצמי</span>' : "") + (o.time_window ? '<span class="chip num">' + esc(o.time_window) + "</span>" : "") +
-      (o.source === "manual" ? '<span class="chip">ידני</span>' : "") + deliveredChip(o);
-    l2 = '<span class="ph num">' + esc(o.phone) + "</span>" + (o.pickup ? "" : "<span>" + esc(fullAddr(o.address)) + "</span>");
+      (o.source === "manual" ? '<span class="chip">ידני</span>' : "") + deliveredChip(o) + onWayChip(o);
+    l2 = '<span class="ph num">' + esc(o.phone) + "</span>" + (o.pickup ? "" : "<span>" + esc(fullAddr(dAddr(o))) + (oneTime(o) ? " (לפעם הזו)" : "") + "</span>");
   } else {
     const c = client(o.client_id);
     l1 = '<span class="onum num">' + esc(o.number) + '</span><span class="oname">' + esc(c.business_name) + "</span>" +
       (o.pickup ? '<span class="chip pick">איסוף עצמי</span>' : "") +
       (isFired(o) ? '<span class="chip sea num">הופקה · מורנינג #' + esc(o.morning_doc_number) + (prevDoc(o) ? " (במקום #" + esc(prevDoc(o)) + ")" : "") + "</span>"
-        : prevDoc(o) ? '<span class="chip warn num">נפתחה אחרי הפקה · תעודה #' + esc(prevDoc(o)) + " לבטל במורנינג</span>" : "") + deliveredChip(o);
-    l2 = (c.contact_name ? "<span>" + esc(c.contact_name) + "</span>" : "") + '<span class="ph num">' + esc(c.phone || "") + "</span>" + (o.pickup ? "" : "<span>" + esc(fullAddr(c.address)) + "</span>");
+        : prevDoc(o) ? '<span class="chip warn num">נפתחה אחרי הפקה · תעודה #' + esc(prevDoc(o)) + " לבטל במורנינג</span>" : "") + deliveredChip(o) + onWayChip(o);
+    l2 = (c.contact_name ? "<span>" + esc(c.contact_name) + "</span>" : "") + '<span class="ph num">' + esc(c.phone || "") + "</span>" + (o.pickup ? "" : "<span>" + esc(fullAddr(dAddr(o))) + (oneTime(o) ? " (לפעם הזו)" : "") + "</span>");
     if (c.legal_name || c.company_number) l3 = '<span class="l3 num">' + esc(c.legal_name || "") + (c.company_number ? " · ח.פ. " + esc(c.company_number) : "") + "</span>";
   }
   if (isPacked(o) && o.kind === "private" && isAdmin()) { const d = orderDiff(o); if (d) l1 += '<span class="chip ' + (d > 0 ? "warn" : "ok") + ' num">הפרש ' + (d > 0 ? "לחיוב " : "לזיכוי ") + nis(Math.abs(d)) + "</span>"; }
@@ -477,6 +477,12 @@ const hourIL = () => (Number.isFinite(HOUR_PIN) && new URLSearchParams(location.
 const delivered = (id) => (D.deliv || {})[id] || null;
 const hhmm = (t) => new Intl.DateTimeFormat("he-IL", { timeZone: TZ, hour: "2-digit", minute: "2-digit" }).format(new Date(t));
 const deliveredChip = (o) => { const d = delivered(o.id); return d ? '<span class="chip ok num">נמסר ' + hhmm(d.delivered_at) + "</span>" : ""; };
+/** The driver loaded it into the car (migration 0026): "on the way" until it is delivered. */
+const onWayChip = (o) => (o.picked_up_at && !delivered(o.id) ? '<span class="chip sea num">בדרך · נאסף ' + hhmm(o.picked_up_at) + "</span>" : "");
+/** Where this order goes: a one-time address the admin set for it, else the client's (business) or the order's (private). */
+const dAddr = (o) => (o.address_override && o.address_override.street ? o.address_override : o.kind === "business" ? (client(o.client_id) || {}).address : o.address);
+const oneTime = (o) => !!(o.address_override && o.address_override.street);
+const statusText = (o) => (delivered(o.id) ? "נמסרה" : o.picked_up_at ? "בדרך" : STATUS[o.status]);
 
 /** Days with deliveries, from today (from 22:00, from tomorrow: today's deliveries are over). */
 function deliverDays() {
@@ -516,7 +522,7 @@ function mapLinks(day, stops, r, endMode) {
   const where = (o) => {
     const pt = r && r.points ? r.points[o.id] : null;
     if (pt) return pt.lat + "," + pt.lng;
-    const a = o.kind === "business" ? (client(o.client_id) || {}).address : o.address;
+    const a = dAddr(o);
     return a && a.street ? [a.street + (a.building ? " " + a.building : ""), a.city || "תל אביב"].join(", ") : null;
   };
   const pts = [shopTxt, ...stops.map(where).filter(Boolean)];
@@ -560,6 +566,10 @@ function renderDeliver() {
   const here = new Set(stops.map((o) => o.id));
   const gone = r ? r.stop_ids.filter((id) => !here.has(id)).length : 0;
   const done = new Set(stops.filter((o) => delivered(o.id)).map((o) => o.id));
+  // packed orders of today that the driver has not loaded yet ("נאסף", migration 0026)
+  const isToday = day === TODAY();
+  const toLoad = isToday ? stops.filter((o) => isPacked(o) && !o.picked_up_at && !done.has(o.id)) : [];
+  const onWay = stops.filter((o) => o.picked_up_at && !done.has(o.id));
   const legs = routeLegs(stops.map((o) => o.id), done, r);
   // deliveries happened but the drive from the last one was not worked out yet (e.g. marked on another phone)
   if (legs.stale && r && !progressAsked.has(day + ":" + done.size)) { progressAsked.add(day + ":" + done.size); routeProgress(day); }
@@ -573,6 +583,7 @@ function renderDeliver() {
     '<h2 class="num">' + esc(dayLabel(day)) + " · " + head + "</h2>" +
     '<div class="rowform no-print">' +
     (canOrder ? '<button class="btn small sea" data-act="route-opt:' + day + '" ' + (ui.routeBusy ? "disabled" : "") + ">" + (ui.routeBusy ? "מחשב מסלול…" : r ? "סידור מסלול מחדש" : "סידור מסלול אוטומטי") + "</button>" : "") +
+    (toLoad.length ? '<button class="btn small sea" data-act="pickall:' + day + '">🚚 כל הארוזות נאספו (' + toLoad.length + ")</button>" : "") +
     '<button class="btn small" data-act="route-pdf" ' + (stops.length ? "" : "disabled") + ">ייצוא PDF</button>" +
     maps.map((u, k) => '<a class="btn small" href="' + esc(u) + '" target="_blank" rel="noopener">' + (maps.length > 1 ? "מפה " + (k + 1) + "/" + maps.length : "פתיחה במפות Google") + "</a>").join("") + "</div>" +
     (maps.length > 1 ? '<p class="stamp no-print">Google Maps מקבל עד ' + MAP_STOPS + " עצירות בכל פעם, לכן המסלול מחולק ל-" + maps.length + " חלקים. כל חלק מתחיל איפה שהקודם נגמר.</p>" : "") +
@@ -580,6 +591,7 @@ function renderDeliver() {
       : '<p class="no-print">' + (isAdmin() ? 'לחצו על "סידור מסלול אוטומטי" כדי לקבל את הסדר המהיר ביותר מהחנות.' : "המנהל עוד לא סידר את המסלול.") + "</p>") +
     (canOrder && (fresh.length || gone) ? '<div class="msg info no-print">' + (fresh.length ? fresh.length + " הזמנות נוספו" : "") + (fresh.length && gone ? " ו-" : "") + (gone ? gone + " הזמנות הוסרו או שונו" : "") + " אחרי חישוב המסלול. לחצו \"סידור מסלול מחדש\".</div>" : "") +
     (cancelled.length ? '<div class="msg bad cancelled"><b>נמחקו · לא למסור:</b> ' + cancelled.map((o) => esc((o.kind === "private" ? "#" : "") + o.number + " " + oName(o))).join(" · ") + ". אם הארגז ברכב, להחזיר לחנות.</div>" : "") +
+    (onWay.some((o) => o.eta_at) ? '<p class="stamp no-print">הגעה משוערת: לפי Google עם תנועה בזמן אמת, מהמסירה האחרונה, ועוד 3.5 דק׳ לכל עצירה. מתעדכן כל 10 דקות.</p>' : "") +
     (unfound.size ? '<div class="msg bad">' + unfound.size + ' כתובות לא נמצאו במפה. תקנו אותן ב"פרטי הזמנה" ואז חשבו מחדש.</div>' : "") +
     (unpacked ? '<div class="msg bad num no-print">' + unpacked + " הזמנות עדיין לא ארוזות</div>" : '<div class="msg good no-print">כל ההזמנות ארוזות</div>') + "</div>";
   h += '<div class="stops"><div class="stop start"><span class="n">⌂</span><div><b>יציאה</b><div class="imeta">' + esc(setting("shop_address", "מקווה ישראל 22, תל אביב")) + "</div></div><span></span></div>";
@@ -587,26 +599,62 @@ function renderDeliver() {
     const c = o.kind === "business" ? client(o.client_id) : null;
     const pt = r && r.points ? r.points[o.id] : null;
     const dl = delivered(o.id);
-    const nav = pt ? "https://waze.com/ul?ll=" + pt.lat + "," + pt.lng + "&navigate=yes" : "https://waze.com/ul?q=" + encodeURIComponent(fullAddr(c ? c.address : o.address)) + "&navigate=yes";
+    const nav = pt ? "https://waze.com/ul?ll=" + pt.lat + "," + pt.lng + "&navigate=yes" : "https://waze.com/ul?q=" + encodeURIComponent(fullAddr(dAddr(o))) + "&navigate=yes";
     const phone = c ? c.phone : o.phone;
     const notes = items(o).filter((it) => it.note).length;
     if (!dl) h += legRow(legs.into[o.id], legs.fromDelivery === o.id ? "מהמסירה האחרונה" : i === 0 && !done.size ? "מהחנות" : "");
     h += '<div class="stop' + (unfound.has(o.id) ? " bad" : "") + (dl ? " done" : "") + '" data-sid="' + o.id + '"><span class="n num">' + (dl ? "✓" : i + 1) + '</span><div style="min-width:0">' +
       "<b>" + esc(oName(o)) + '</b> <span class="onum num">' + (o.kind === "private" ? "#" : "") + esc(o.number) + "</span>" +
       (prevDoc(o) ? '<div class="imeta"><span class="chip warn num">' + (isFired(o) ? "תעודת משלוח חדשה #" + esc(o.morning_doc_number) + " · #" + esc(prevDoc(o)) + " לא בתוקף" : "תעודת משלוח #" + esc(prevDoc(o)) + " לא בתוקף · ההזמנה שונתה") + "</span></div>" : "") +
-      '<div class="imeta">' + esc(fullAddr(c ? c.address : o.address)) + (unfound.has(o.id) ? ' <span class="chip warn">כתובת לא נמצאה</span>' : "") + "</div>" +
+      '<div class="imeta">' + esc(fullAddr(dAddr(o))) + (oneTime(o) ? ' <span class="chip warn">כתובת לפעם הזו</span>' : "") + (unfound.has(o.id) ? ' <span class="chip warn">כתובת לא נמצאה</span>' : "") + "</div>" +
+      (!dl && o.picked_up_at ? '<div class="imeta">' + onWayChip(o) + (o.eta_at ? ' <span class="chip num eta">הגעה משוערת ' + hhmm(o.eta_at) + "</span>" : "") +
+        (isAdmin() && o.eta_notified_at ? ' <span class="chip ok num">נשלחה ללקוח הודעה ' + hhmm(o.eta_notified_at) + "</span>" : "") +
+        ' <button class="linkbtn no-print" data-act="unpick:' + o.id + '">ביטול "נאסף"</button></div>' : "") +
       '<div class="imeta num">' + esc(phone || "") + " · " + items(o).length + " פריטים" + (o.time_window ? " · " + esc(o.time_window) : "") + (notes ? " · " + notes + " הערות" : "") + "</div>" +
       '<div class="print-only imeta">ניווט: ' + esc(nav) + "</div></div>" +
       '<div class="stopact no-print">' +
       (dl ? '<span class="chip ok num">נמסר ' + hhmm(dl.delivered_at) + "</span>" + (isAdmin() ? '<button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button>' : "")
-        : (isPacked(o) ? '<button class="btn small sea" data-act="dlv:' + o.id + '">נמסר ✓</button>' : '<span class="chip warn">לא ארוזה</span>')) +
+        : (isPacked(o) ? (isToday && !o.picked_up_at ? '<button class="btn small" data-act="pick:' + o.id + '">🚚 נאסף</button>' : "") + '<button class="btn small sea" data-act="dlv:' + o.id + '">נמסר ✓</button>' : '<span class="chip warn">לא ארוזה</span>')) +
       (dl ? "" : '<a class="btn small" href="' + esc(nav) + '" target="_blank" rel="noopener">Waze</a>') +
       (dl || !telOf(phone) ? "" : '<a class="btn small icon" href="tel:' + esc(telOf(phone)) + '" aria-label="חיוג ל' + esc(oName(o)) + '" title="חיוג">' + PHONE_ICON + "</a>") +
+      (isAdmin() && !dl ? '<button class="btn small" data-act="dedit:' + o.id + '">שינוי</button>' : "") +
       (canOrder && r ? '<button class="drag" data-drag="' + o.id + '" data-day="' + day + '" aria-label="גרירה לשינוי הסדר" title="גרירה לשינוי הסדר">⋮⋮</button>' : "") + "</div></div>";
   });
   if (endLabel) h += legRow(legs.end, "") + '<div class="stop start"><span class="n">' + (endMode === "shop" ? "⌂" : "◎") + "</span><div><b>" + esc(endLabel) + "</b></div><span></span></div>";
   return h + "</div>";
 }
+
+/* ---------- the admin changes a delivery (migration 0026) ---------- */
+// The client collected it himself, it moves to another day, or a one-time address for this order only.
+// Works on FIRE'd orders too (the delivery note does not change). Cancelling is the usual delete.
+function renderDeliveryEdit(m) {
+  const o = byId(m.id); if (!o) return "";
+  const a = dAddr(o) || {};
+  const nextDay = (() => { let d = addDays(o.delivery_date, 1); while (!isDeliveryDay(d)) d = addDays(d, 1); return d; })();
+  return '<h3 id="m-title">שינוי משלוח · ' + esc(oName(o)) + ' <span class="onum num">' + (o.kind === "private" ? "#" : "") + esc(o.number) + "</span></h3>" +
+    '<div class="dedit"><button class="btn sea" data-act="de-pickup">הלקוח אסף בעצמו מהחנות</button>' +
+    '<p class="muted">ההזמנה עוברת לאיסוף עצמי ויוצאת מהמסלול.</p></div>' +
+    '<div class="dedit"><div class="rowform"><div class="field"><label for="de-date">דחייה ליום</label><input type="date" id="de-date" class="num" value="' + nextDay + '" min="' + TODAY() + '"></div>' +
+    '<button class="btn" data-act="de-date">העברה</button></div></div>' +
+    '<div class="dedit"><p><b>כתובת לפעם הזו</b> <span class="muted">(רק להזמנה הזו. הכתובת הקבועה' + (o.kind === "business" ? " של הלקוח" : "") + " לא משתנה)</span></p>" +
+    '<div class="rowform"><div class="field"><label for="de-street">רחוב</label><input id="de-street" value="' + esc(a.street || "") + '"></div>' +
+    '<div class="field"><label for="de-building">מספר</label><input id="de-building" class="num" value="' + esc(a.building || "") + '"></div>' +
+    '<div class="field"><label for="de-city">עיר</label><input id="de-city" value="' + esc(a.city || "תל אביב") + '"></div></div>' +
+    '<div class="rowform"><button class="btn" data-act="de-addr">שמירת הכתובת</button>' + (oneTime(o) ? '<button class="linkbtn" data-act="de-addr-clear">חזרה לכתובת הקבועה</button>' : "") + "</div></div>" +
+    '<div class="dedit"><button class="btn danger" data-act="del:' + o.id + '">ביטול ההזמנה</button></div>' +
+    (m.err ? '<div class="msg bad">' + esc(m.err) + "</div>" : "") +
+    '<div class="mact"><button class="btn" data-act="m-close">סגירה</button></div>';
+}
+async function saveDeliveryEdit(patch, okToast) {
+  const m = ui.modal; const o = byId(m.id); const day = o.delivery_date;
+  ui.modal = null;
+  const ok = await act(() => B.rpc("reschedule_order", { p_order: o.id, p_patch: patch }), { okToast });
+  // keep the route right: same order, new address or one stop less
+  const r = ui.routes[day];
+  if (ok && r && isAdmin() && !routeLocked(day, TODAY(), hourIL())) await routeCall(day, { action: "reorder", order: deliverStops(day).map((x) => x.id) });
+}
+/** After "picked up" or a change: fresh arrival times (Google live traffic), then the page again. */
+async function refreshEta() { try { await B.route({ action: "eta", day: TODAY() }); await reload(); render(); } catch { /* the times come with the next 10-minute run */ } }
 
 /* ---------- marking a delivery ---------- */
 function getPosition() {
@@ -763,7 +811,7 @@ async function proofPdf(id) {
   row("מספר הזמנה", (o.kind === "private" ? "#" : "") + o.number);
   if (c) { row("לקוח", c.business_name + (c.legal_name ? " · " + c.legal_name : "") + (c.company_number ? " · ח.פ. " + c.company_number : "")); if (c.phone) row("טלפון", c.phone, true); }
   else { row("לקוח", o.customer_name || ""); if (o.phone) row("טלפון", o.phone, true); }
-  row("כתובת מסירה", fullAddr(c ? c.address : o.address));
+  row("כתובת מסירה", fullAddr(dAddr(o)));
   row("יום מסירה מתוכנן", dayParts(o.delivery_date).base);
   if (its.length) row("פריטים", its.map((it) => it.name + " " + (it.confirmed ? amtText(it, it.final_amount) : amtText(it, orderedAmount(it) || 0))).join(" · "));
   heading("המסירה");
@@ -920,7 +968,7 @@ function openFormFromEmail(rid) {
   render();
 }
 
-const ACTIONS = { unit_changed: "שינוי יחידה (ק״ג/יח׳)", delivered: "סימן כנמסרה", undelivered: "ביטל סימון מסירה", email_imported: "נקלטה ממייל", email_updated: "עודכנה ממייל", packed: "סימן כארוזה", unpacked: "ביטל אריזה", weight_changed: "שינה משקל", item_added: "הוסיף פריט", item_removed: "הסיר פריט", pickup_on: "סימן איסוף עצמי", pickup_off: "ביטל איסוף עצמי", deleted: "מחק", reopened: "פתח לעריכה אחרי הפקה", restored: "שחזר", edited: "ערך פרטים", created: "יצר הזמנה", fired: "הפיק במורנינג" };
+const ACTIONS = { unit_changed: "שינוי יחידה (ק״ג/יח׳)", delivered: "סימן כנמסרה", undelivered: "ביטל סימון מסירה", email_imported: "נקלטה ממייל", email_updated: "עודכנה ממייל", packed: "סימן כארוזה", unpacked: "ביטל אריזה", weight_changed: "שינה משקל", item_added: "הוסיף פריט", item_removed: "הסיר פריט", pickup_on: "סימן איסוף עצמי", picked_up: "סימן נאסף (בדרך)", unpicked: "ביטל סימון נאסף", rescheduled: "שינה את המשלוח", eta_message: "נשלחה ללקוח הודעה שההזמנה בדרך", pickup_off: "ביטל איסוף עצמי", deleted: "מחק", reopened: "פתח לעריכה אחרי הפקה", restored: "שחזר", edited: "ערך פרטים", created: "יצר הזמנה", fired: "הפיק במורנינג" };
 const ACTORS = { employee: "עובד", admin: "מנהל", whatsapp: "וואטסאפ", system: "מערכת" };
 function renderLog() {
   let h = '<div class="panel"><h2>יומן פעולות</h2><p>בשלב זה יש כניסה משותפת לעובדים, לכן היומן מציין "עובד" או "מנהל".</p>';
@@ -962,6 +1010,16 @@ function renderSettings() {
   h += '<div class="panel"><h2>מורנינג</h2><p>לקוחות עסקיים ומוצרים עסקיים מגיעים ממורנינג. הסנכרון מוסיף חדשים ומעדכן קיימים. שמות העסקים שערכתם כאן נשמרים.</p>' +
     '<div class="rowform"><button class="btn small sea" data-act="morning-sync">סנכרון לקוחות ממורנינג</button><button class="btn small sea" data-act="morning-items">סנכרון מוצרים ממורנינג</button><button class="btn small" data-act="morning-test">בדיקת חיבור</button></div>' +
     '<p class="muted">הסנכרון רץ גם לבד: מוצרים כל שעה (05:00–20:00), לקוחות פעמיים ביום.' + syncStamp("morning_items_synced", "מוצרים") + syncStamp("morning_clients_synced", "לקוחות") + "</p></div>";
+  // "your order is on the way" WhatsApp message to private customers (migration 0026)
+  const tpl = setting("eta_template", null), etaOn = setting("eta_notify", false) === true;
+  const tplState = !tpl ? "עוד לא נשלח לאישור של Meta" : tpl.status === "APPROVED" ? "✓ מאושר על ידי Meta" : tpl.status === "REJECTED" ? "נדחה על ידי Meta" + (tpl.reason ? " (" + tpl.reason + ")" : "") : "ממתין לאישור של Meta (" + tpl.status + ")";
+  h += '<div class="panel" id="eta-msg"><h2>הודעת "ההזמנה בדרך" ללקוחות פרטיים ' + (etaOn ? '<span class="chip ok">פועלת</span>' : '<span class="chip">כבויה</span>') + "</h2>" +
+    "<p>כשהנהג בדרך והזמנה של לקוח פרטי נמצאת 3 שעות או פחות ממנו (לפי המסירה האחרונה, תנועה בזמן אמת ו-3.5 דק׳ לכל עצירה), הלקוח מקבל הודעת WhatsApp אחת.</p>" +
+    '<p class="muted">"' + esc((tpl && tpl.text) || "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות 🐟") + '" · ' + esc(tplState) + "</p>" +
+    '<div class="msg info">עד ש-Meta מאמתת את העסק, המספר של אמילי יכול לשלוח רק למספרי ניסיון. כדאי להפעיל אחרי האימות.</div>' +
+    '<div class="rowform"><button class="btn small ' + (etaOn ? "" : "sea") + '" data-act="eta-toggle">' + (etaOn ? "כיבוי" : "הפעלה") + "</button>" +
+    '<button class="btn small" data-act="eta-setup">' + (tpl ? "בדיקת אישור מול Meta" : "שליחת הנוסח לאישור Meta") + "</button>" +
+    '<button class="btn small" data-act="eta-test" ' + (tpl && tpl.status === "APPROVED" ? "" : "disabled") + ">שליחת ניסיון אליי</button></div></div>";
   const mem = D.memory || [];
   h += '<div class="panel" id="emily-memory"><h2>מה אמילי זוכרת</h2><p>דברים שלימדו את אמילי בוואטסאפ. היא פועלת לפיהם תמיד, עד שאומרים לה לשכוח או מסירים כאן.</p>' +
     (mem.length ? '<div class="tscroll"><table class="t"><tbody>' + mem.map((m) => "<tr><td>" + esc(m.fact) + (m.clients?.business_name ? ' <span class="chip">' + esc(m.clients.business_name) + "</span>" : "") + '</td><td class="num muted">' + esc(String(m.created_at || "").slice(0, 10).split("-").reverse().join("/")) + '</td><td><button class="linkbtn danger" data-act="mem-del:' + m.id + '">הסרה</button></td></tr>').join("") + "</tbody></table></div>"
@@ -1058,6 +1116,7 @@ function renderModal() {
       "</div>" + (m.err ? '<div class="err">' + esc(m.err) + "</div>" : "") + '<div class="mact"><button class="btn primary" data-act="m-prices">שמירה</button><button class="btn" data-act="m-close">ביטול</button></div>';
   } else if (m.type === "deliver") h += renderDeliveryModal(m);
   else if (m.type === "proof") h += renderProofModal(m);
+  else if (m.type === "dedit") h += renderDeliveryEdit(m);
   else if (m.type === "form") h += renderOrderForm(m);
   return h + "</div></div>";
 }
@@ -1197,7 +1256,7 @@ function csvRows(o, diffMode) {
   const base = {
     number: o.number, kind: o.kind === "private" ? "פרטי" : "עסקי", date: o.delivery_date, mode: o.pickup ? "איסוף עצמי" : "משלוח", window: o.time_window || "",
     name: c ? c.contact_name || "" : o.customer_name, business: c ? c.business_name : "", company: c ? [c.legal_name, c.company_number].filter(Boolean).join(" ") : "",
-    phone: c ? c.phone || "" : o.phone, address: fullAddr(c ? c.address : o.address), status: STATUS[o.status], doc: o.morning_doc_number || "", odiff: orderDiff(o).toFixed(2),
+    phone: c ? c.phone || "" : o.phone, address: fullAddr(dAddr(o)), status: statusText(o), doc: o.morning_doc_number || "", odiff: orderDiff(o).toFixed(2),
   };
   return o.order_items.slice().sort((a, b) => a.position - b.position)
     .filter((it) => !diffMode || Math.abs(itemDiff(o, it)) >= 0.01)
@@ -1306,6 +1365,26 @@ document.addEventListener("click", (e) => {
     case "route-opt": routeCall(b, { action: "optimize" }, "המסלול סודר"); break;
     case "route-pdf": window.print(); break;
     case "dlv": openDelivery(b); break;
+    case "pick": act(() => B.rpc("mark_picked_up", { p_orders: [b] }), { okToast: "סומן כנאסף · בדרך" }).then((ok) => ok && refreshEta()); break;
+    case "pickall": {
+      const ids = deliverStops(b).filter((o) => isPacked(o) && !o.picked_up_at && !delivered(o.id)).map((o) => o.id);
+      act(() => B.rpc("mark_picked_up", { p_orders: ids }), { okToast: ids.length + " הזמנות סומנו כנאספו" }).then((ok) => ok && refreshEta());
+      break;
+    }
+    case "unpick": act(() => B.rpc("mark_picked_up", { p_orders: [b], p_undo: true }), { okToast: "הסימון בוטל" }); break;
+    case "dedit": ui.modal = { type: "dedit", id: b }; render(); break;
+    case "eta-toggle": { const on = setting("eta_notify", false) === true; act(() => B.setSetting("eta_notify", !on), { okToast: on ? "ההודעה כבויה" : "ההודעה פועלת" }); break; }
+    case "eta-setup": act(async () => { const t = await B.route({ action: "eta_setup", day: TODAY() }); toast(t.status === "APPROVED" ? "הנוסח מאושר" : "הנוסח נשלח ל-Meta וממתין לאישור (בדרך כלל עד יום)"); }); break;
+    case "eta-test": act(() => B.route({ action: "eta_test", day: TODAY() }), { okToast: "נשלחה הודעת ניסיון לוואטסאפ שלך" }); break;
+    case "de-pickup": saveDeliveryEdit({ pickup: true }, "ההזמנה עברה לאיסוף עצמי"); break;
+    case "de-date": { const d = gv("de-date"); if (!d) { ui.modal.err = "בחרו תאריך"; render(); break; } saveDeliveryEdit({ delivery_date: d }, "ההזמנה הועברה ל" + dayLabel(d)); break; }
+    case "de-addr": {
+      const street = gv("de-street");
+      if (!street) { ui.modal.err = "צריך לפחות רחוב"; render(); break; }
+      saveDeliveryEdit({ address_override: { street, building: gv("de-building"), city: gv("de-city") } }, "הכתובת לפעם הזו נשמרה");
+      break;
+    }
+    case "de-addr-clear": saveDeliveryEdit({ address_override: null }, "חזרה לכתובת הקבועה"); break;
     case "proof": openProof(b); break;
     case "sig-clear": if (ui.modal) { ui.modal.sig = null; ui.modal.receiver = gv("d-recv"); render(); } break;
     case "m-deliver": submitDelivery(); break;

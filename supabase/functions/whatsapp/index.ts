@@ -29,6 +29,15 @@ const eq = (v: string) => "eq." + encodeURIComponent(v);
 const like = (q: string) => encodeURIComponent("*" + q.replace(/[,()*"\\]/g, " ").trim() + "*");
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date());
 
+/** Where the order is on the way (migration 0026): delivered, on the way (picked up) with its estimated arrival, or a
+ *  one-time address the admin set. Times in Israel. */
+const hhmmIL = (t: string) => new Intl.DateTimeFormat("he-IL", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit" }).format(new Date(t));
+const trip = (o: any) => {
+  const d = Array.isArray(o.deliveries) ? o.deliveries[0] : o.deliveries;
+  return d?.delivered_at ? { delivered_at: hhmmIL(d.delivered_at) }
+    : o.picked_up_at ? { on_the_way: true, picked_up_at: hhmmIL(o.picked_up_at), ...(o.eta_at ? { eta: hhmmIL(o.eta_at) } : {}) } : {};
+};
+
 const store = {
   isAllowed: async (p: string) => (await db("/rest/v1/whatsapp_allowed?select=phone&phone=" + eq(p))).length > 0,
   isOwner: async (p: string) => (await db("/rest/v1/whatsapp_allowed?select=phone&is_owner=is.true&phone=" + eq(p))).length > 0,
@@ -96,17 +105,17 @@ const store = {
   clientPrices: async (c: string) => (await db("/rest/v1/client_prices?select=product_id,price,products(name,unit)&client_id=" + eq(c)))
     .map((r: any) => ({ product_id: r.product_id, product: r.products?.name, unit: r.products?.unit, price: Number(r.price) })),
   listOrders: async (f: { date: string | null; kind: string | null; status: string | null }) => {
-    let q = "/rest/v1/orders?select=number,kind,delivery_date,status,pickup,customer_name,clients(business_name),order_items(removed_at)&deleted_at=is.null&order=delivery_date,number&limit=80";
+    let q = "/rest/v1/orders?select=number,kind,delivery_date,status,pickup,picked_up_at,eta_at,customer_name,clients(business_name),order_items(removed_at),deliveries(delivered_at)&deleted_at=is.null&order=delivery_date,number&limit=80";
     q += f.date ? "&delivery_date=eq." + f.date : "&delivery_date=gte." + today();
     if (f.kind) q += "&kind=eq." + f.kind;
     if (f.status) q += "&status=eq." + f.status;
-    return (await db(q)).map((o: any) => ({ number: o.number, kind: o.kind, date: o.delivery_date, status: o.status, pickup: o.pickup,
+    return (await db(q)).map((o: any) => ({ number: o.number, kind: o.kind, date: o.delivery_date, status: o.status, pickup: o.pickup, ...trip(o),
       name: o.kind === "business" ? o.clients?.business_name : o.customer_name, items: o.order_items.filter((i: any) => !i.removed_at).length }));
   },
   getOrder: async (n: string) => {
-    const [o] = await db("/rest/v1/orders?select=*,order_items(*),clients(business_name)&deleted_at=is.null&number=" + eq(n));
+    const [o] = await db("/rest/v1/orders?select=*,order_items(*),clients(business_name),deliveries(delivered_at)&deleted_at=is.null&number=" + eq(n));
     if (!o) return null;
-    return { number: o.number, kind: o.kind, date: o.delivery_date, status: o.status, pickup: o.pickup, client: o.clients?.business_name || null,
+    return { number: o.number, kind: o.kind, date: o.delivery_date, status: o.status, pickup: o.pickup, ...trip(o), client: o.clients?.business_name || null,
       customer: o.customer_name, morning_doc: o.morning_doc_number,
       items: o.order_items.filter((i: any) => !i.removed_at).sort((a: any, b: any) => a.position - b.position)
         .map((i: any) => ({ name: i.name, unit: i.unit, ordered: Number(i.unit === "kg" && i.ordered_kg != null ? i.ordered_kg : i.ordered_count),
@@ -167,8 +176,18 @@ async function validSignature(raw: string, header: string | null) {
 
 const deps = { store, send, claude, typing, today, model: env("ASSISTANT_MODEL") || undefined };
 
+/** The WhatsApp Business Account id comes with every webhook (entry.id). Saved once in settings waba_id: the route
+ *  function needs it to submit the "order on the way" message template to Meta (migration 0027). */
+let wabaSaved = false;
+async function rememberWaba(id: unknown) {
+  if (wabaSaved || !/^\d{6,}$/.test(String(id || ""))) return;
+  wabaSaved = true;
+  await db("/rest/v1/settings?on_conflict=key", { method: "POST", body: JSON.stringify({ key: "waba_id", value: String(id) }), headers: { Prefer: "resolution=merge-duplicates" } }).catch(() => { wabaSaved = false; });
+}
+
 /** Meta's webhook: save, show typing, and queue each text message (answered by answer() below). */
 async function intake(payload: any) {
+  for (const entry of payload.entry || []) await rememberWaba(entry.id);
   for (const entry of payload.entry || []) for (const ch of entry.changes || []) for (const m of ch.value?.messages || []) {
     const phone = normalizePhone("+" + String(m.from || ""));
     try {

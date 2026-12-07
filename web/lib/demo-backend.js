@@ -162,6 +162,41 @@ export class DemoBackend {
           photo_path: a.p_photo || null, files_until: new Date(Date.now() + 5 * 86400000).toISOString() };
         this.db.deliveries.push(row); this._log("delivered", o, { distance_m: row.distance_m }); return clone(row);
       }
+      // ---- migration 0026: the driver loaded it ("נאסף"), and the admin changes a delivery ----
+      case "mark_picked_up": {
+        let n = 0;
+        for (const o of this.db.orders) {
+          if (!a.p_orders.includes(o.id) || o.deleted_at || this.db.deliveries.some((d) => d.order_id === o.id)) continue;
+          if (a.p_undo) { if (!o.picked_up_at) continue; o.picked_up_at = null; o.picked_up_by = null; o.eta_at = null; this._log("unpicked", o); }
+          else {
+            if (o.picked_up_at || o.pickup || o.status === "new") continue;
+            if (o.delivery_date !== todayIL()) fail('אפשר לסמן "נאסף" רק בהזמנות של היום');
+            o.picked_up_at = new Date().toISOString(); o.picked_up_by = this.role; this._log("picked_up", o);
+          }
+          n++;
+        }
+        return n;
+      }
+      case "reschedule_order": {
+        this._admin();
+        const o = this.db.orders.find((x) => x.id === a.p_order && !x.deleted_at);
+        if (!o) fail("ההזמנה לא נמצאה");
+        if (this.db.deliveries.some((d) => d.order_id === o.id)) fail("ההזמנה כבר סומנה כנמסרה. קודם מבטלים את המסירה, ואז משנים.");
+        const p = a.p_patch || {};
+        const date = p.delivery_date || o.delivery_date, pickup = typeof p.pickup === "boolean" ? p.pickup : o.pickup;
+        let addr = o.address_override || null;
+        if ("address_override" in p) addr = p.address_override && String(p.address_override.street || "").trim()
+          ? Object.fromEntries(Object.entries({ ...p.address_override, city: String(p.address_override.city || "").trim() || "תל אביב" }).map(([k, v]) => [k, String(v ?? "").trim()]).filter(([, v]) => v)) : null;
+        const dow = weekday(date);
+        if (dow === 6) fail("בשבת החנות סגורה");
+        if (!pickup && dow === 0) fail("ביום ראשון יש איסוף עצמי בלבד");
+        if (date < todayIL()) fail("אי אפשר להעביר הזמנה לתאריך שעבר");
+        const moved = date !== o.delivery_date || pickup !== o.pickup;
+        if (moved) { o.picked_up_at = null; o.picked_up_by = null; o.eta_at = null; o.eta_notified_at = null; }
+        o.delivery_date = date; o.pickup = pickup; o.address_override = addr;
+        this._log("rescheduled", o);
+        return { delivery_date: date, pickup, address_override: addr };
+      }
       case "unmark_delivered": {
         this._admin();
         const o = this.db.orders.find((x) => x.id === a.p_order);
@@ -259,7 +294,10 @@ export class DemoBackend {
   async fileUrl(path) { this._admin(); const b = this.db.files[path]; if (!b) fail("הקובץ לא נמצא"); return URL.createObjectURL(b); }
   async route(body) {
     if (body.action === "progress") return this._progress(body.day);
+    if (body.action === "eta") return this._eta();
     this._admin();
+    if (body.action === "eta_setup") { await this.setSetting("eta_template", { name: "order_on_the_way", status: "APPROVED", text: "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות 🐟" }); return { status: "APPROVED" }; }
+    if (body.action === "eta_test") { if ((this.db.settings.find((x) => x.key === "eta_template") || {}).value?.status !== "APPROVED") fail("Meta עוד לא אישרה את נוסח ההודעה"); return { sent: true }; }
     const today = todayIL();
     if (body.day < today) fail("המסלול של היום הזה כבר נעול (יום שעבר, או היום אחרי 22:00), ולכן הסדר לא שונה.");
     const stops = this.db.orders.filter((o) => !o.deleted_at && !o.pickup && o.delivery_date === body.day);
@@ -273,6 +311,22 @@ export class DemoBackend {
       total_seconds: legs.reduce((s, l) => s + l.seconds, 0), total_meters: legs.reduce((s, l) => s + l.meters, 0) };
     (this.db.routes ||= {})[body.day] = r;
     return this._progress(body.day);
+  }
+  /** Same idea as the route function's "eta": orders in the car get an arrival time (12 minutes per stop in the demo);
+   *  private customers 3 hours or less away are "messaged" once when the message is switched on and approved. */
+  _eta() {
+    const day = todayIL(), r = (this.db.routes || {})[day];
+    if (!r) return { day, stops: 0 };
+    const done = new Set(this.db.deliveries.map((d) => d.order_id));
+    const ids = r.stop_ids.filter((id) => { const o = this.db.orders.find((x) => x.id === id); return o && !o.deleted_at && !o.pickup && o.picked_up_at && !done.has(id); });
+    const on = (this.db.settings.find((x) => x.key === "eta_notify") || {}).value === true && (this.db.settings.find((x) => x.key === "eta_template") || {}).value?.status === "APPROVED";
+    const sent = [];
+    ids.forEach((id, k) => {
+      const o = this.db.orders.find((x) => x.id === id);
+      o.eta_at = new Date(Date.now() + (k + 1) * 12 * 60000).toISOString();
+      if (on && o.kind === "private" && !o.eta_notified_at && Date.parse(o.eta_at) - Date.now() <= 3 * 3600000) { o.eta_notified_at = new Date().toISOString(); this._log("eta_message", o); sent.push(o.number); }
+    });
+    return { day, stops: ids.length, sent };
   }
   /** Same as the route function's "progress": drive times from the last delivery to each stop still left. */
   _progress(day) {

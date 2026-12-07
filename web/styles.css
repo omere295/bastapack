@@ -347,3 +347,9 @@ label.btn.photo { display: inline-flex; cursor: pointer; }
   .stop:not(.start) .stopact .drag { margin-inline-start: auto; }
 }
 .btn.small.icon { min-width: 44px; padding: 6px; display: inline-flex; align-items: center; justify-content: center; }
+
+/* admin "שינוי" window on the deliver page, and arrival times (migration 0026) */
+.dedit { border-top: 1px solid var(--line, #e3e7ea); padding: 12px 0 4px; }
+.dedit:first-of-type { border-top: 0; }
+.dedit .muted { margin: 6px 0 0; }
+.chip.eta { background: color-mix(in srgb, var(--sea, #1d6f7a) 14%, transparent); }

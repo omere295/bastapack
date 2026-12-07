@@ -4,6 +4,14 @@
 //   {action: "progress", day}          → (any staff, after a delivery) drive times from the last delivered stop to every
 //                                        stop still left, same order; saved in delivery_routes.remaining
 //   {action: "cleanup"}                → (pg_cron, x-cron-key) deletes delivery proof files older than 5 days
+//   {action: "eta"}                    → (pg_cron every 10 min, or any staff) arrival times for today's orders that are
+//                                        in the car (picked up, not delivered): from the last delivery (or the shop when
+//                                        they were loaded), Google live traffic, 3.5 minutes per stop; saved in
+//                                        orders.eta_at. Private customers 3 hours or less away get one WhatsApp
+//                                        message (template order_on_the_way) when settings eta_notify is on (0026).
+//   {action: "eta_setup"}              → (admin or x-cron-key) creates the WhatsApp template at Meta if missing and
+//                                        saves its status in settings eta_template
+//   {action: "eta_test"}               → (admin) sends the message to the owner's WhatsApp, as a try
 // Optimize and reorder are refused for a day that is over: past days, and today from 22:00 (migration 0021).
 // Starts at the shop address (settings). Ends back at the shop, at the last stop, or at a custom address
 // (settings: route_end = shop | last_stop | custom, route_end_address).
@@ -70,11 +78,11 @@ async function geocode(query: string): Promise<P | null> {
 
 const wp = (p: P) => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
 const secs = (d?: string) => (d ? parseInt(d, 10) || 0 : 0);
-async function computeRoute(origin: P, destination: P, inter: P[], optimize: boolean) {
+async function computeRoute(origin: P, destination: P, inter: P[], optimize: boolean, traffic = false) {
   const r = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Goog-Api-Key": KEY!, "X-Goog-FieldMask": "routes.optimizedIntermediateWaypointIndex,routes.legs.duration,routes.legs.distanceMeters" },
-    body: JSON.stringify({ origin: wp(origin), destination: wp(destination), intermediates: inter.map(wp), travelMode: "DRIVE", routingPreference: "TRAFFIC_UNAWARE", optimizeWaypointOrder: optimize && inter.length > 1, languageCode: "he", units: "METRIC" }),
+    body: JSON.stringify({ origin: wp(origin), destination: wp(destination), intermediates: inter.map(wp), travelMode: "DRIVE", routingPreference: traffic ? "TRAFFIC_AWARE" : "TRAFFIC_UNAWARE", optimizeWaypointOrder: optimize && inter.length > 1, languageCode: "he", units: "METRIC" }),
   });
   const d = await r.json();
   if (!r.ok || !d.routes?.length) throw new UserError("Google לא החזיר מסלול: " + (d.error?.message || r.status));
@@ -82,13 +90,13 @@ async function computeRoute(origin: P, destination: P, inter: P[], optimize: boo
   const legs = (route.legs || []).map((l: any) => ({ seconds: secs(l.duration), meters: l.distanceMeters || 0 }));
   return { order: (route.optimizedIntermediateWaypointIndex || []).filter((i: number) => i >= 0) as number[], legs, total: legs.reduce((s: number, l: any) => s + l.seconds, 0) };
 }
-/** Drive times for a fixed order, in pieces of up to 25 stops. */
-async function legsFor(points: P[]) {
+/** Drive times for a fixed order, in pieces of up to 25 stops (traffic: Google's live traffic, departing now). */
+async function legsFor(points: P[], traffic = false) {
   const legs: { seconds: number; meters: number }[] = [];
   for (let i = 0; i < points.length - 1; i += 26) {
     const chunk = points.slice(i, Math.min(i + 27, points.length));
     if (chunk.length < 2) break;
-    legs.push(...(await computeRoute(chunk[0], chunk[chunk.length - 1], chunk.slice(1, -1), false)).legs);
+    legs.push(...(await computeRoute(chunk[0], chunk[chunk.length - 1], chunk.slice(1, -1), false, traffic)).legs);
   }
   return legs;
 }
@@ -167,10 +175,11 @@ async function build(day: string, wanted: string[] | null) {
   if ((await db("/rest/v1/rpc/route_locked", { method: "POST", body: JSON.stringify({ p_day: day }) })) === true)
     throw new UserError("המסלול של היום הזה כבר נעול (יום שעבר, או היום אחרי 22:00), ולכן הסדר לא שונה.");
   const { settings, endMode, shop, endLabel, endP } = await ends();
-  const orders = await db("/rest/v1/orders?select=id,kind,address,clients(address)&deleted_at=is.null&pickup=is.false&delivery_date=eq." + day);
+  const orders = await db("/rest/v1/orders?select=id,kind,address,address_override,clients(address)&deleted_at=is.null&pickup=is.false&delivery_date=eq." + day);
   const found: { id: string; p: P }[] = []; const unfound: string[] = [];
   for (const o of orders) {
-    const q = addrQuery(o.kind === "business" ? o.clients?.address : o.address);
+    // a one-time address for this order (admin, migration 0026) comes first
+    const q = addrQuery(o.address_override?.street ? o.address_override : o.kind === "business" ? o.clients?.address : o.address);
     const p = q ? await geocode(q) : null;
     if (p) found.push({ id: o.id, p }); else unfound.push(o.id);
   }
@@ -229,6 +238,121 @@ async function progress(day: string) {
   return { ...r, remaining };
 }
 
+// ---------- arrival times and the 3-hour WhatsApp message (migration 0026) ----------
+const STOP_SECONDS = 210; // 3.5 minutes at each stop (the owner, 07/12/2026)
+const NOTIFY_BEFORE_MS = 3 * 3600_000;
+const TEMPLATE = "order_on_the_way";
+const TEMPLATE_TEXT = "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות 🐟";
+const GRAPH = "https://graph.facebook.com/" + (Deno.env.get("WHATSAPP_API_VERSION") || "v23.0");
+const WA_TOKEN = Deno.env.get("WHATSAPP_TOKEN") || "";
+const todayIL = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date());
+const setSetting = (key: string, value: unknown) =>
+  db("/rest/v1/settings?on_conflict=key", { method: "POST", body: JSON.stringify({ key, value }), headers: { Prefer: "resolution=merge-duplicates" } });
+async function graph(path: string, body?: unknown) {
+  const r = await fetch(GRAPH + path, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + WA_TOKEN, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new UserError("WhatsApp: " + (d.error?.error_user_msg || d.error?.message || r.status));
+  return d;
+}
+/** 0501234567 / +972-50-123-4567 → 972501234567 (what WhatsApp wants), or null. */
+function waNumber(p: string | null) {
+  let d = String(p || "").replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("0")) d = "972" + d.slice(1);
+  return /^972\d{8,9}$/.test(d) ? d : null;
+}
+async function sendArriving(to: string, name: string) {
+  const first = String(name || "").trim().split(/\s+/)[0] || "לקוח יקר";
+  return graph("/" + Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") + "/messages", { messaging_product: "whatsapp", to, type: "template",
+    template: { name: TEMPLATE, language: { code: "he" }, components: [{ type: "body", parameters: [{ type: "text", text: first }] }] } });
+}
+
+/** Today's arrival times for the orders in the car, and the 3-hour messages. */
+async function eta() {
+  const day = todayIL();
+  const [r] = await db("/rest/v1/delivery_routes?select=*&day=eq." + day);
+  if (!r) return { day, stops: 0, note: "no route" };
+  const orders = await db("/rest/v1/orders?select=id,kind,number,customer_name,phone,picked_up_at,eta_notified_at&deleted_at=is.null&pickup=is.false&delivery_date=eq." + day);
+  const done = await db("/rest/v1/deliveries?select=order_id,delivered_at,lat,lng,orders!inner(delivery_date)&orders.delivery_date=eq." + day + "&order=delivered_at.desc");
+  const delivered = new Set(done.map((d: any) => d.order_id));
+  const byId = new Map(orders.map((o: any) => [o.id, o]));
+  const inCar = orders.filter((o: any) => o.picked_up_at && !delivered.has(o.id));
+  if (!inCar.length) return { day, stops: 0 };
+  const ids = (r.stop_ids as string[]).filter((id) => (byId.get(id) as any)?.picked_up_at && !delivered.has(id) && r.points?.[id]);
+  if (!ids.length) return { day, stops: 0 };
+  // where the driver starts from: the last delivery, or the shop when the orders were loaded after it
+  const loaded = Math.max(...inCar.map((o: any) => Date.parse(o.picked_up_at)));
+  const last = done[0];
+  let from: P, depart: number;
+  if (last && Date.parse(last.delivered_at) >= loaded && (r.points?.[last.order_id] || last.lat != null)) {
+    from = r.points?.[last.order_id] || { lat: last.lat, lng: last.lng }; depart = Date.parse(last.delivered_at);
+  } else { from = (await ends()).shop; depart = loaded; }
+  const legs = await legsFor([from, ...ids.map((id) => r.points[id] as P)], true);
+  const now = Date.now();
+  const etas: Record<string, string> = {};
+  let t = 0;
+  ids.forEach((id, k) => {
+    const drive = (legs[k]?.seconds ?? 0) * 1000;
+    t = k === 0 ? Math.max(depart + drive, now + 120_000) : t + STOP_SECONDS * 1000 + drive;
+    etas[id] = new Date(t).toISOString();
+  });
+  for (const id of ids) await db("/rest/v1/orders?id=eq." + id, { method: "PATCH", body: JSON.stringify({ eta_at: etas[id] }) });
+  // the message: private customers only (the owner, 07/12/2026), once, when switched on and the template is approved
+  const settings = Object.fromEntries((await db("/rest/v1/settings?select=key,value&key=in.(eta_notify,eta_template)")).map((s: any) => [s.key, s.value]));
+  const sent: string[] = [], failed: string[] = [];
+  if (settings.eta_notify === true && settings.eta_template?.status === "APPROVED") {
+    for (const id of ids) {
+      const o: any = byId.get(id);
+      if (o.kind !== "private" || o.eta_notified_at || Date.parse(etas[id]) - now > NOTIFY_BEFORE_MS) continue;
+      const to = waNumber(o.phone);
+      if (!to) { failed.push(o.number + ": מספר טלפון לא תקין"); continue; }
+      try {
+        await sendArriving(to, o.customer_name);
+        await db("/rest/v1/orders?id=eq." + id, { method: "PATCH", body: JSON.stringify({ eta_notified_at: new Date().toISOString() }) });
+        await db("/rest/v1/rpc/log_action", { method: "POST", body: JSON.stringify({ p_action: "eta_message", p_order: id, p_details: { eta: etas[id] } }) }).catch(() => {});
+        sent.push(o.number);
+      } catch (e) { failed.push(o.number + ": " + (e as Error).message); }
+    }
+  }
+  return { day, stops: ids.length, etas, sent, failed };
+}
+
+/** The WhatsApp account id: saved in settings, or read from the token's permissions. */
+async function wabaId() {
+  const [s] = await db("/rest/v1/settings?select=value&key=eq.waba_id");
+  if (s?.value) return String(s.value);
+  const d = await graph("/debug_token?input_token=" + encodeURIComponent(WA_TOKEN));
+  const id = (d.data?.granular_scopes || []).find((g: any) => g.scope === "whatsapp_business_management")?.target_ids?.[0];
+  if (!id) throw new UserError("לא נמצא חשבון ה-WhatsApp העסקי");
+  await setSetting("waba_id", String(id));
+  return String(id);
+}
+/** Creates the message template at Meta when it is missing; returns and saves its status (PENDING / APPROVED / REJECTED). */
+async function etaSetup() {
+  if (!WA_TOKEN) throw new UserError("החיבור ל-WhatsApp לא מוגדר");
+  const waba = await wabaId();
+  const list = await graph("/" + waba + "/message_templates?name=" + TEMPLATE + "&fields=name,status,language,rejected_reason");
+  let t = (list.data || []).find((x: any) => x.name === TEMPLATE && x.language === "he");
+  if (!t) {
+    const made = await graph("/" + waba + "/message_templates", { name: TEMPLATE, language: "he", category: "UTILITY",
+      components: [{ type: "BODY", text: TEMPLATE_TEXT, example: { body_text: [["דנה"]] } }] });
+    t = { name: TEMPLATE, status: made.status || "PENDING", language: "he" };
+  }
+  const value = { name: TEMPLATE, status: t.status, reason: t.rejected_reason && t.rejected_reason !== "NONE" ? t.rejected_reason : null, text: TEMPLATE_TEXT, checked_at: new Date().toISOString() };
+  await setSetting("eta_template", value);
+  return value;
+}
+/** A try: the message to the owner's own WhatsApp. */
+async function etaTest() {
+  const tpl = await etaSetup();
+  if (tpl.status !== "APPROVED") throw new UserError("Meta עוד לא אישרה את נוסח ההודעה (" + tpl.status + "). בדרך כלל זה לוקח עד יום.");
+  const [owner] = await db("/rest/v1/whatsapp_allowed?select=phone,name&is_owner=is.true&limit=1");
+  const to = waNumber(owner?.phone);
+  if (!to) throw new UserError("לא נמצא מספר הבעלים");
+  await sendArriving(to, owner.name || "עומר");
+  return { sent: true };
+}
+
 /** Deletes delivery proof files older than 5 days and clears them from the deliveries. */
 async function cleanup() {
   const names: string[] = await db("/rest/v1/rpc/old_delivery_files", { method: "POST", body: "{}" });
@@ -246,14 +370,24 @@ Deno.serve(async (req) => {
   let b: any;
   try { b = await req.json(); } catch { return json({ error: "בקשה לא תקינה" }, 400); }
   const cronKey = req.headers.get("x-cron-key");
-  if (cronKey && b?.action === "cleanup") {
+  if (cronKey && ["cleanup", "eta", "eta_setup"].includes(b?.action)) {
     const ok = (await db("/rest/v1/rpc/check_cron_key", { method: "POST", body: JSON.stringify({ p_key: cronKey }) }).catch(() => false)) === true;
-    return ok ? json(await cleanup().catch((e) => ({ error: (e as Error).message }))) : json({ error: "אין הרשאה" }, 403);
+    if (!ok) return json({ error: "אין הרשאה" }, 403);
+    const run = b.action === "cleanup" ? cleanup : b.action === "eta" ? eta : etaSetup;
+    return json(await run().catch((e) => ({ error: (e as Error).message })));
   }
   const role = roleOf(req);
   if (!["admin", "employee"].includes(role)) return json({ error: "אין הרשאה" }, 403);
   try {
-    if (b.action === "progress") return json(await progress(String(b.day)));
+    if (b.action === "progress") {
+      const out = await progress(String(b.day));
+      if (String(b.day) === todayIL()) await eta().catch((e) => console.error("eta", e)); // after a delivery: new arrival times
+      return json(out);
+    }
+    if (b.action === "eta") return json(await eta());
+    if ((b.action === "eta_setup" || b.action === "eta_test") && role !== "admin") return json({ error: "פעולה למנהל בלבד" }, 403);
+    if (b.action === "eta_setup") return json(await etaSetup());
+    if (b.action === "eta_test") return json(await etaTest());
     if ((b.action === "optimize" || b.action === "reorder") && role !== "admin") return json({ error: "רק מנהל יכול לשנות את סדר המסלול" }, 403);
     if (b.action === "optimize") return json(await build(String(b.day), null));
     if (b.action === "reorder" && Array.isArray(b.order)) return json(await build(String(b.day), b.order.map(String)));

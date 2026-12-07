@@ -103,6 +103,9 @@ New → Packed → Fired (Business only). Deleted orders go to "נמחקו לא�
 - Map plus numbered stops: name, address, phone, order number, item count, notes, packed status. Unpacked orders and unfound addresses are flagged.
 - Only an admin can change the order (drag handle, or automatic re-ordering). From 22:00 the day's deliveries are over: the page opens the next delivery day and today's order is locked (added 02/12/2026).
 - A packed order deleted for that day shows "נמחקו · לא למסור" at the top, so a box already in the car comes back. A stop whose delivery note was replaced after FIRE says the printed note is not valid.
+- The driver marks orders "נאסף" (loaded into the car; one by one or all packed at once). They show as "בדרך" everywhere until delivered.
+- Arrival times for the orders in the car: from the last delivery (or the shop at loading), Google live traffic, 3.5 minutes per stop, refreshed every 10 minutes. Private customers get one WhatsApp message when their order is 3 hours or less away (approved Meta template; switched on in Settings after Meta verification).
+- The admin can change a delivery from its stop ("שינוי"), also after FIRE: the client collected it himself (becomes self-pickup), postpone to another day, a one-time address for this order only, or cancel (delete).
 - Each stop has Waze, a call button and DELIVERED. DELIVERED stamps the time and the phone's location; more than 300 m from the address (plus GPS accuracy, up to 200 m), only an admin can mark it. Optional receiver name, signature and photo, kept 5 days and shown to the admin ("פרטי מסירה"). An admin can undo a delivery.
 - The drive into each stop (time and km) is shown between the stops. After each delivery the drive from that stop to every stop still left, and the totals at the top, are recalculated (same order).
 - Export as an A4 PDF in Hebrew, with Waze / Google Maps links or QR codes per stop.
