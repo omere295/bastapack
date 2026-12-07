@@ -239,7 +239,7 @@ async function runTool(deps, phone, name, input, ctx = { created: [] }) {
 async function runPending(deps, phone, p) {
   const s = deps.store;
   switch (p.action) {
-    case "cancel_order": await s.rpc("wa_cancel_order", { p_number: p.args.number }); return "הזמנה " + p.args.number + " בוטלה. אפשר לשחזר אותה מסל המחזור באפליקציה.";
+    case "cancel_order": await s.rpc("wa_cancel_order", { p_number: p.args.number }); return "הזמנה " + p.args.number + " בוטלה. אפשר לשחזר אותה 3 ימים מ\"נמחקו לאחרונה\" באפליקציה.";
     case "set_price": await s.rpc("wa_set_price", { p_client: p.args.client_id, p_product: p.args.product_id, p_price: p.args.price }); return "המחיר עודכן ל-₪" + p.args.price + ".";
     case "allowed_add": await s.addAllowed(p.args.phone, p.args.name); return p.args.phone + " נוסף. מעכשיו העוזר יענה לו.";
     case "allowed_remove": await s.removeAllowed(p.args.phone); return p.args.phone + " הוסר.";
