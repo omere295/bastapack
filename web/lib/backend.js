@@ -150,6 +150,22 @@ export class SupabaseBackend {
     return this.url + "/storage/v1" + d.signedURL;
   }
 
+  /** A link (one hour) to an order's morning delivery note, served by us so it opens in the browser (docs function, 0030). */
+  async noteLink(orderId) { return (await this._fn("docs", { action: "note", order_id: orderId }, "לא הצלחתי לפתוח את התעודה")).url; }
+
+  /** Saves a PDF the app made in the private "docs" bucket (replacing the last one at that path) and returns a link (one hour). */
+  async docLink(path, blob) {
+    await this._fresh();
+    let res;
+    try {
+      res = await fetch(this.url + "/storage/v1/object/docs/" + path, { method: "POST",
+        headers: { apikey: this.key, Authorization: "Bearer " + this.session.access_token, "Content-Type": "application/pdf", "x-upsert": "true", "cache-control": "60" }, body: blob });
+    } catch { throw new Error("אין חיבור לאינטרנט"); }
+    if (!res.ok) throw new Error("שמירת הקובץ נכשלה");
+    const d = await this._req("/storage/v1/object/sign/docs/" + path, { method: "POST", body: { expiresIn: 3600 } });
+    return this.url + "/storage/v1" + d.signedURL;
+  }
+
   /** Users and permissions (users Edge Function): {action: "list" | "create" | "update" | "delete", ...}. */
   users(body) { return this._fn("users", body, "ניהול המשתמשים נכשל"); }
 

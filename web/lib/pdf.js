@@ -42,8 +42,10 @@ export function imagesToPdf(pages, meta = {}) {
     " /CreationDate (" + pdfDate(created) + ") /ModDate (" + pdfDate(created) + ") >>"));
   pages.forEach((p, i) => {
     const n = pageObj(i);
-    const content = "q " + A4.w + " 0 0 " + A4.h + " 0 0 cm /Im0 Do Q";
-    obj(n, () => put("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + A4.w + " " + A4.h + "] /Resources << /XObject << /Im0 " + (n + 1) + " 0 R >> >> /Contents " + (n + 2) + " 0 R >>"));
+    // a page drawn wider than tall is an A4 landscape page
+    const pw = p.width > p.height ? A4.h : A4.w, ph = p.width > p.height ? A4.w : A4.h;
+    const content = "q " + pw + " 0 0 " + ph + " 0 0 cm /Im0 Do Q";
+    obj(n, () => put("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + pw + " " + ph + "] /Resources << /XObject << /Im0 " + (n + 1) + " 0 R >> >> /Contents " + (n + 2) + " 0 R >>"));
     obj(n + 1, () => { put("<< /Type /XObject /Subtype /Image /Width " + p.width + " /Height " + p.height + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " + p.jpeg.length + " >>\nstream\n"); put(p.jpeg); put("\nendstream"); });
     obj(n + 2, () => put("<< /Length " + content.length + " >>\nstream\n" + content + "\nendstream"));
   });

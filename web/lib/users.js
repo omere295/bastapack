@@ -8,7 +8,8 @@
 
 export const PERMS = [
   ["private", "הזמנות פרטיות"],
-  ["business", "הזמנות עסקיות"],
+  ["business", "צפייה בהזמנות עסקיות"],
+  ["business_pack", "אריזת הזמנות עסקיות"],
   ["prep", "הכנה"],
   ["deliver", "משלוחים"],
   ["prices", "מחירים, סכומים והפרשי מחיר"],
@@ -32,7 +33,7 @@ export const tagName = (t) => (TAGS.find(([k]) => k === t) || [null, t || ""])[1
 const DEFAULTS = {
   super_admin: PERM_KEYS,
   admin: PERM_KEYS.filter((k) => k !== "users"),
-  employee: ["private", "business", "prep", "deliver"],
+  employee: ["private", "business", "business_pack", "prep", "deliver"],
   driver: ["deliver"],
 };
 export const defaultPerms = (tag) => [...(DEFAULTS[tag] || [])];
@@ -40,7 +41,9 @@ export const defaultPerms = (tag) => [...(DEFAULTS[tag] || [])];
 /** Clean permission list for a tag: the super admin always has all of them. */
 export function cleanPerms(tag, perms) {
   if (tag === "super_admin") return [...PERM_KEYS];
-  return PERM_KEYS.filter((k) => (perms || []).includes(k));
+  const p = perms || [];
+  // packing business orders means seeing them too
+  return PERM_KEYS.filter((k) => p.includes(k) || (k === "business" && p.includes("business_pack")));
 }
 
 /** The role the database sees for this user. */

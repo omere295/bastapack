@@ -235,7 +235,6 @@ function render() {
   if (ui.scrollTo) { const el = document.getElementById("card-" + ui.scrollTo); if (el) setTimeout(() => el.scrollIntoView({ block: "start", behavior: reduced() ? "auto" : "smooth" }), 120); ui.scrollTo = null; }
   ui.flash = null; ui.opening = null; ui.shake = null;
   setupSignature();
-  if (ui.modal && ui.modal.type === "doc" && ui.modal.blob) drawDocPages(ui.modal);
 }
 
 function renderLogin() {
@@ -406,7 +405,7 @@ function renderCard(o) {
   let h = '<article class="' + cls + '" id="card-' + o.id + '"><div class="ch ' + (sel ? "" : "nosel") + '">';
   if (sel) h += '<label class="selbox"><input type="checkbox" aria-label="בחירת הזמנה ' + esc(o.number) + '" data-act="sel:' + o.id + '" ' + (ui.selected.has(o.id) ? "checked" : "") + "></label>";
   h += '<button class="info" data-act="toggle:' + o.id + '" aria-expanded="' + open + '"><span class="l1">' + l1 + '</span><span class="l2">' + l2 + "</span>" + l3 + "</button>" +
-    '<div class="packcell"><div><button class="packbox ' + (!isPacked(o) && allConfirmed ? "ready" : "") + '" data-act="pack:' + o.id + '" aria-pressed="' + isPacked(o) + '" aria-label="' + (isPacked(o) ? "ארוזה. לחיצה לביטול אריזה" : "סימון כארוזה") + '">' + CHECK + '</button><div class="packlbl">' + (isPacked(o) ? "ארוזה" : "ארוזה?") + "</div>" +
+    '<div class="packcell"><div><button class="packbox ' + (!isPacked(o) && allConfirmed ? "ready" : "") + '" data-act="pack:' + o.id + '"' + (o.kind === "business" && !can("business_pack") ? " disabled" : "") + ' aria-pressed="' + isPacked(o) + '" aria-label="' + (isPacked(o) ? "ארוזה. לחיצה לביטול אריזה" : "סימון כארוזה") + '">' + CHECK + '</button><div class="packlbl">' + (isPacked(o) ? "ארוזה" : "ארוזה?") + "</div>" +
     (can("fire") && o.kind === "business" && o.status === "packed" ? '<button class="firemini" data-act="fire:' + o.id + '">FIRE</button>' : "") + "</div></div></div>";
   if (open) h += renderBody(o);
   return h + "</article>";
@@ -415,6 +414,8 @@ function renderCard(o) {
 function renderBody(o) {
   const editing = ui.editing.has(o.id);
   const locked = isFired(o);
+  // business orders: only users with "אריזת הזמנות עסקיות" pack them; others only look (migration 0030)
+  const noPack = locked || (o.kind === "business" && !can("business_pack"));
   let h = '<div class="body ' + (ui.opening === o.id ? "opening" : "") + '"><div class="items">';
   const bt = o.kind === "business" && can("prices") ? bizTotal(o) : null;
   if (o.notes) h += '<div class="onote"><b>הערות:</b> ' + esc(o.notes) + "</div>";
@@ -432,15 +433,15 @@ function renderBody(o) {
     h += '<div class="item"><div><div class="iname">' + esc(it.name) + (it.option ? '<span class="chip opt">' + esc(it.option) + "</span>" : "") +
       (can("prices") && o.kind === "business" && p == null ? '<span class="chip warn">אין מחיר שמור</span>' : "") + "</div>" +
       siteQty + (meta ? '<div class="imeta num">' + esc(meta) + "</div>" : "") + (it.note ? '<div class="inote">הערת לקוח: ' + esc(it.note) + "</div>" : "") +
-      (!locked && (!it.confirmed || editing) ? '<button class="oos" data-act="oos:' + key + '">אין במלאי</button>' : "") +
+
       (ui.errs[key] ? '<div class="err">' + esc(ui.errs[key]) + "</div>" : "") + '</div><div class="wcell">';
     if (it.confirmed && !editing) {
       h += '<span class="final num">' + CHECK.replace("<svg", '<svg width="20" height="20" stroke="currentColor"') + amtText(it, it.final_amount) + "</span>";
       if (can("prices") && o.kind === "private") { const d = itemDiff(o, it); if (Math.abs(d) >= 0.01) h += '<span class="diff num ' + (d > 0 ? "pos" : "neg") + '">' + (d > 0 ? "+" : "") + nis(d) + "</span>"; }
-    } else if (!locked) {
+    } else if (!noPack) {
       const val = ui.drafts[key] ?? (it.final_amount ?? "");
       h += '<input class="winput" id="w-' + key + '" data-key="' + key + '" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="' + (it.unit === "kg" ? "משקל סופי" : "כמות סופית") + " " + esc(it.name) + '" value="' + esc(val) + '"><span class="unit">' + unitLbl(it) + "</span>" +
-        '<button class="okbtn" data-act="ok:' + key + '">אישור</button>';
+        '<button class="okbtn" data-act="ok:' + key + '">אישור</button><button class="oos" data-act="oos:' + key + '">אין במלאי</button>';
       if (editing) h += '<button class="rm" data-act="rm:' + key + '" aria-label="הסרת ' + esc(it.name) + '">×</button>';
     }
     h += "</div></div>";
@@ -450,7 +451,7 @@ function renderBody(o) {
     const d = can("prices") && o.kind === "private" ? itemDiff(o, it) : 0;
     h += '<div class="item oosrow"><div><div class="iname">' + esc(it.name) + ' <span class="chip warn">אין במלאי</span></div>' +
       '<div class="imeta num">' + (o.kind === "private" ? "לא נארז. " + (d ? "זיכוי ללקוח " + nis(Math.abs(d)) : "") : "לא נארז ולא יחויב") + "</div></div>" +
-      '<div class="wcell">' + (!locked ? '<button class="btn small" data-act="instock:' + o.id + ":" + it.id + '">יש במלאי</button>' : "") + "</div></div>";
+      '<div class="wcell">' + (!noPack ? '<button class="btn small" data-act="instock:' + o.id + ":" + it.id + '">יש במלאי</button>' : "") + "</div></div>";
   }
   if (!items(o).length && !o.order_items.some((x) => x.removed_at && x.out_of_stock)) h += '<div class="empty">אין פריטים</div>';
   if (bt) {
@@ -461,7 +462,7 @@ function renderBody(o) {
       '<div class="wcell"><span class="final num">' + nis(ship.amount) + "</span></div></div>";
   }
   h += "</div>";
-  if (editing && !locked) {
+  if (editing && !noPack) {
     const a = ui.adding[o.id] || {};
     const ap = D.productsById[a.p];
     h += '<div class="addrow"><div class="field"><label for="ap-' + o.id + '">הוספת מוצר</label><select id="ap-' + o.id + '" data-addp="' + o.id + '"><option value="">בחירת מוצר…</option>' +
@@ -471,8 +472,8 @@ function renderBody(o) {
   }
   if (ui.notes[o.id]) h += '<div class="msg ' + ui.notes[o.id].cls + '">' + esc(ui.notes[o.id].text) + "</div>";
   h += '<div class="obar">';
-  if (o.kind === "business" && !locked) h += '<button class="toggle" data-act="pickup:' + o.id + '" aria-pressed="' + o.pickup + '"><span class="sw"></span>איסוף עצמי</button>';
-  if (!locked) h += '<button class="btn small" data-act="edit:' + o.id + '">' + (editing ? "סיום עריכה" : "עריכה") + "</button>";
+  if (o.kind === "business" && !noPack) h += '<button class="toggle" data-act="pickup:' + o.id + '" aria-pressed="' + o.pickup + '"><span class="sw"></span>איסוף עצמי</button>';
+  if (!noPack) h += '<button class="btn small" data-act="edit:' + o.id + '">' + (editing ? "סיום עריכה" : "עריכה") + "</button>";
   if (locked && o.morning_doc_id) h += '<button class="btn small" data-act="docpdf:' + o.id + '">תעודת משלוח</button>';
   h += '<span class="grow"></span>';
   if (can("prices")) {
@@ -487,80 +488,25 @@ function renderBody(o) {
   if (can("fire") && o.kind === "business" && !locked) h += '<button class="btn small sea" data-act="fire:' + o.id + '">FIRE</button>';
   if (isAdmin() && delivered(o.id)) h += '<button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button>';
   h += "</div>";
-  if (locked) h += '<div class="msg info">' + (can("edit") ? "ההזמנה הופקה כתעודת משלוח #" + esc(o.morning_doc_number) + " במורנינג ולכן נעולה. לתיקון לוחצים עריכה." : "ההזמנה הופקה כתעודת משלוח במורנינג ולכן נעולה. תיקונים רק דרך המנהל.") + "</div>";
+  if (locked) h += '<div class="msg info">' + (can("edit") ? "ההזמנה הופקה כתעודת משלוח #" + esc(o.morning_doc_number) + " במורנינג ולכן נעולה. לתיקון לוחצים עריכה." : "ההזמנה הופקה כתעודת משלוח במורנינג ולכן נעולה. תיקונים רק דרך המנהל.") +
+    (o.morning_doc_emailed ? " התעודה נשלחה במייל ל-" + esc(o.morning_doc_emailed) + "." : o.morning_doc_emailed === "" ? " התעודה לא נשלחה במייל: ללקוח אין מייל במורנינג." : "") + "</div>";
   else if (prevDoc(o) && can("edit")) h += '<div class="msg bad">ההזמנה נפתחה לעריכה אחרי שהופקה. תעודת משלוח #' + esc(prevDoc(o)) + " עדיין קיימת במורנינג: לבטל אותה שם, ולסיום ללחוץ FIRE כדי להפיק תעודה חדשה.</div>";
   return h + "</div>";
 }
 
-/** The delivery note PDF (from morning) open in the "doc" window, as an object URL. */
-let docUrl = null;
-const docName = (o) => "תעודת-משלוח-" + ((o && (o.morning_doc_number || o.number)) || "") + ".pdf";
-function openDocPdf(id) {
-  if (docUrl) { URL.revokeObjectURL(docUrl); docUrl = null; }
-  ui.modal = { type: "doc", id, loading: true, wide: true }; render();
-  B.deliveryNote(id).then(({ blob, url }) => {
-    if (!ui.modal || ui.modal.type !== "doc" || ui.modal.id !== id) return;
-    docUrl = URL.createObjectURL(blob); Object.assign(ui.modal, { loading: false, blob, link: url }); render();
-  }).catch((e) => { if (ui.modal && ui.modal.type === "doc") { ui.modal.loading = false; ui.modal.err = e.message; render(); } });
+/* ---------- PDFs open in a new tab (the phone's or computer's own viewer: zoom, share, print) ---------- */
+/** Opens a tab at once (so the browser does not block it), then sends it to the PDF when its link is ready. */
+function openPdfTab(getUrl, what = "הקובץ") {
+  let w = null;
+  try { w = window.open("", "_blank"); } catch { w = null; }
+  if (w) { try { w.document.write('<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(what) + '</title><body style="font-family:system-ui,sans-serif;padding:32px;color:#333">טוען את ' + esc(what) + "…</body></html>"); } catch { /* cross-origin in some browsers */ } }
+  return Promise.resolve().then(getUrl).then((url) => {
+    window.__bastapack.lastTab = url; // for the tests
+    if (w && !w.closed) w.location.href = url; else window.location.href = url;
+  }).catch((e) => { if (w) try { w.close(); } catch { /* already closed */ } toast(e.message || "לא הצלחתי לפתוח את " + what); });
 }
-function renderDocModal(m) {
-  const o = findOrder(m.id) || {};
-  let h = '<h3 id="m-title">תעודת משלוח' + (o.morning_doc_number ? " #" + esc(o.morning_doc_number) : "") + "</h3>" +
-    '<p class="muted">' + esc(o.number || "") + (o.client_id && client(o.client_id) ? " · " + esc(client(o.client_id).business_name) : "") +
-    (o.morning_doc_emailed ? " · נשלחה במייל ל-" + esc(o.morning_doc_emailed) : o.morning_doc_emailed === "" ? " · לא נשלחה במייל (ללקוח אין מייל במורנינג)" : "") + "</p>";
-  if (m.loading) h += '<p class="muted">טוען את התעודה ממורנינג…</p>';
-  else if (m.err) h += '<div class="msg bad">' + esc(m.err) + "</div>";
-  else {
-    // drawn by pdf.js to the width of the window, on every phone; zoom with the buttons (or pinch on the page)
-    h += '<div class="pdfbar no-print"><button class="btn small" data-act="doc-zoom:out" aria-label="הקטנה" ' + ((m.zoom || 1) <= 1 ? "disabled" : "") + '>−</button>' +
-      '<span class="num muted">' + Math.round((m.zoom || 1) * 100) + '%</span><button class="btn small" data-act="doc-zoom:in" aria-label="הגדלה" ' + ((m.zoom || 1) >= 3 ? "disabled" : "") + ">+</button></div>" +
-      (m.viewErr ? '<p class="msg info">' + esc(m.viewErr) + "</p>" : '<div id="pdfpages" class="pdfpages" role="img" aria-label="תעודת משלוח">' + (m.canvases ? "" : '<p class="muted">מציג…</p>') + "</div>");
-  }
-  h += '<div class="mact">';
-  if (!m.loading && !m.err) h += '<a class="btn primary" href="' + docUrl + '" download="' + esc(docName(o)) + '">הורדה</a>' +
-    '<button class="btn" data-act="doc-share">שיתוף</button><a class="btn" href="' + docUrl + '" target="_blank" rel="noopener">פתיחה בחלון</a>';
-  return h + '<button class="btn" data-act="m-close">סגירה</button></div>';
-}
-let pdfLib = null;
-const PDFJS = new URL("./vendor/pdfjs/", import.meta.url).href;
-async function pdfjs() {
-  if (!pdfLib) { pdfLib = await import(PDFJS + "pdf.mjs"); pdfLib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.mjs"; }
-  return pdfLib;
-}
-/** Draws the note's pages on canvases as wide as the window (times the zoom); kept, so a re-render does not redraw. */
-async function drawDocPages(m) {
-  const box = document.getElementById("pdfpages"); if (!box) return;
-  const width = Math.max(240, box.clientWidth - 2), z = m.zoom || 1, key = width + ":" + z;
-  if (m.pagesKey === key && m.canvases) { if (box.firstChild !== m.canvases[0]) box.replaceChildren(...m.canvases); return; }
-  if (m.drawing === key) return;
-  m.drawing = key;
-  try {
-    const lib = await pdfjs();
-    m.pdf ||= await lib.getDocument({ data: new Uint8Array(await m.blob.arrayBuffer()), cMapUrl: PDFJS + "cmaps/", cMapPacked: true,
-      standardFontDataUrl: PDFJS + "standard_fonts/", isEvalSupported: false }).promise;
-    const canvases = [];
-    for (let i = 1; i <= m.pdf.numPages; i++) {
-      const page = await m.pdf.getPage(i);
-      const cssW = width * z, scale = Math.min(cssW * Math.min(window.devicePixelRatio || 1, 2), 3000) / page.getViewport({ scale: 1 }).width;
-      const vp = page.getViewport({ scale });
-      const cv = document.createElement("canvas");
-      cv.width = Math.floor(vp.width); cv.height = Math.floor(vp.height); cv.className = "pdfpage"; cv.style.width = cssW + "px";
-      await page.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
-      canvases.push(cv);
-    }
-    if (m.drawing === key) { m.canvases = canvases; m.pagesKey = key; }
-  } catch (e) { console.error(e); m.viewErr = "לא הצלחתי להציג את התעודה כאן. אפשר להוריד אותה או לפתוח אותה בחלון."; }
-  if (m.drawing === key) m.drawing = null;
-  if (ui.modal === m) render();
-}
-function shareDoc() {
-  const m = ui.modal, o = findOrder(m.id) || {}, name = docName(o);
-  const file = m.blob ? new File([m.blob], name, { type: "application/pdf" }) : null;
-  if (file && navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: name }).catch(() => {});
-  else if (navigator.share && m.link) navigator.share({ title: name, url: m.link }).catch(() => {});
-  else if (m.link && navigator.clipboard) navigator.clipboard.writeText(m.link).then(() => toast("הקישור לתעודה הועתק"), () => toast("אפשר להוריד את התעודה ולשלוח אותה"));
-  else toast("השיתוף לא נתמך בדפדפן הזה. אפשר להוריד את התעודה ולשלוח אותה");
-}
+/** The morning delivery note of an order, in a new tab (docs Edge Function, migration 0030). */
+const openNote = (id) => openPdfTab(() => B.noteLink(id), "תעודת המשלוח");
 
 /** Bulk edit (admin): day, delivery or pickup, time window for all selected orders. */
 function renderBulkEdit(m) {
@@ -844,8 +790,7 @@ function renderDeliver() {
     '<div class="rowform no-print">' +
     (canOrder ? '<button class="btn small sea" data-act="route-opt:' + day + '" ' + (ui.routeBusy ? "disabled" : "") + ">" + (ui.routeBusy ? "מחשב מסלול…" : r ? "סידור מסלול מחדש" : "סידור מסלול אוטומטי") + "</button>" : "") +
     (toLoad.length ? '<button class="btn small sea" data-act="pickall:' + day + '">כל הארוזות נאספו (' + toLoad.length + ")</button>" : "") +
-    '<button class="btn small" data-act="dlist:' + day + '" ' + (stops.length && !ui.dlistBusy ? "" : "disabled") + ">" + (ui.dlistBusy ? "מכין PDF…" : "ייצוא PDF") + "</button>" +
-    '<button class="btn small" data-act="route-pdf" ' + (stops.length ? "" : "disabled") + ">הדפסה</button>" +
+    '<button class="btn small" data-act="dlist:' + day + '" ' + (stops.length && !ui.dlistBusy ? "" : "disabled") + ">" + (ui.dlistBusy ? "מכין PDF…" : "ייצוא PDF / הדפסה") + "</button>" +
     maps.map((u, k) => '<a class="btn small" href="' + esc(u) + '" target="_blank" rel="noopener">' + (maps.length > 1 ? "מפה " + (k + 1) + "/" + maps.length : "פתיחה במפות Google") + "</a>").join("") + "</div>" +
     (maps.length > 1 ? '<p class="stamp no-print">Google Maps מקבל עד ' + MAP_STOPS + " עצירות בכל פעם, לכן המסלול מחולק ל-" + maps.length + " חלקים. כל חלק מתחיל איפה שהקודם נגמר.</p>" : "") +
     (r ? '<p class="stamp no-print">' + (r.optimized ? "מסלול מהיר ביותר לפי Google" : "סדר ידני") + " · עודכן " + esc(hhmm(r.computed_at)) + (locked ? " · נעול לשינויים" : canOrder && stops.length > 1 ? " · לשינוי הסדר גוררים את ⋮⋮" : "") + "</p>"
@@ -1108,7 +1053,7 @@ async function proofPdf(id) {
 async function dlistPdf(day) {
   const stops = deliverStops(day);
   const rows = dlistRows(stops, (o) => { const c = o.kind === "business" ? client(o.client_id) : null; return { name: oName(o), phone: c ? c.phone || o.phone : o.phone, address: dAddr(o) }; });
-  const W = 1240, H = 1754, M = 70, TW = W - 2 * M, TITLE = 64, HEAD = 50, ROW = 46, font = getComputedStyle(document.body).fontFamily || "sans-serif";
+  const W = 1754, H = 1240, M = 70, TW = W - 2 * M, TITLE = 64, HEAD = 50, ROW = 46, font = getComputedStyle(document.body).fontFamily || "sans-serif";
   if (document.fonts && document.fonts.ready) await document.fonts.ready;
   const perPage = Math.floor((H - 2 * M - TITLE - HEAD) / ROW);
   const pages = [];
@@ -1158,11 +1103,12 @@ async function shareOrDownload(file) {
   const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
-async function exportDlist(day) {
+/** The list for the day, opened in a new tab (to look at, print or share from the browser's own PDF viewer). */
+function exportDlist(day) {
   if (ui.dlistBusy) return;
   ui.dlistBusy = true; render();
-  try { await shareOrDownload(await dlistPdf(day)); } catch (e) { toast(e.message || "יצירת ה-PDF נכשלה"); }
-  ui.dlistBusy = false; render();
+  openPdfTab(async () => { const f = await dlistPdf(day); ui.lastPdf = f; return B.docLink("exports/deliveries-" + day + ".pdf", f); }, "רשימת המשלוחים")
+    .finally(() => { ui.dlistBusy = false; render(); });
 }
 /** Opens the phone's share sheet (WhatsApp, mail…) with the PDF, or downloads it where sharing files is not possible. */
 async function shareProof(m) {
@@ -1417,8 +1363,6 @@ function renderModal() {
     h += '<h3 id="m-title">הקובץ מוכן</h3><p>הדפדפן לא אפשר הורדה. העתיקו את התוכן והדביקו בגיליון.</p><textarea class="csv" id="csvtext" readonly>' + esc(m.text) + '</textarea><div class="mact"><button class="btn primary" data-act="m-copy">העתקה</button><button class="btn" data-act="m-close">סגירה</button></div>';
   } else if (m.type === "user") {
     h += renderUserModal(m);
-  } else if (m.type === "doc") {
-    h += renderDocModal(m);
   } else if (m.type === "bulkedit") {
     h += renderBulkEdit(m);
   } else if (m.type === "box") {
@@ -1714,10 +1658,7 @@ document.addEventListener("click", (e) => {
       run: ((keep) => () => { ui.modal = keep; return saveUser(true); })(ui.modal) }); break;
     case "bulkedit": ui.modal = { type: "bulkedit", ids: [...ui.selected], wide: true }; render(); break;
     case "m-bulkedit": saveBulkEdit(); break;
-    case "docpdf": openDocPdf(b); break;
-    case "doc-share": shareDoc(); break;
-    case "doc-zoom": { const m = ui.modal; if (!m) break; const steps = [1, 1.5, 2, 3], k = steps.indexOf(m.zoom || 1);
-      m.zoom = steps[Math.max(0, Math.min(steps.length - 1, k + (b === "in" ? 1 : -1)))]; render(); break; }
+    case "docpdf": openNote(b); break;
     case "prod-box": ui.modal = { type: "box", id: b }; render(); break;
     case "m-box": case "m-box-clear": {
       const m = ui.modal, clear = a === "m-box-clear";

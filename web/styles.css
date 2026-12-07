@@ -385,7 +385,9 @@ label.btn.photo { display: inline-flex; cursor: pointer; }
 .onote { margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 15px; }
 
 /* out of stock (אין במלאי) while packing */
-.oos { margin-top: 6px; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-height: 36px; font: inherit; font-size: 14px; color: var(--danger); cursor: pointer; }
+.oos { background: #FFD43B; color: #3D3000; border: 1px solid #E5B800; border-radius: 10px; padding: 0 10px; min-height: 44px; font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.oos:active { background: #F2C200; }
+.packbox:disabled { opacity: .6; cursor: default; }
 .item.oosrow { opacity: .75; }
 .item.oosrow .iname { text-decoration: line-through; text-decoration-thickness: 1px; }
 .item.oosrow .chip { text-decoration: none; display: inline-block; }
@@ -397,9 +399,4 @@ label.btn.photo { display: inline-flex; cursor: pointer; }
 .chk input { width: 20px; height: 20px; }
 table.users td.perms { font-size: 14px; color: var(--muted); max-width: 320px; }
 
-/* delivery note drawn by pdf.js: fits the window, zoom with the buttons, scroll inside the box */
-.pdfbar { display: flex; align-items: center; gap: 10px; justify-content: center; }
-.pdfpages { overflow: auto; max-height: 68vh; border: 1px solid var(--line); border-radius: 8px; background: #e9eef0; padding: 0; touch-action: pan-x pan-y pinch-zoom; -webkit-overflow-scrolling: touch; }
-.pdfpages p { padding: 16px; margin: 0; }
-.pdfpage { display: block; margin: 0 0 6px; background: #fff; max-width: none; }
 .modal .grid2 { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }

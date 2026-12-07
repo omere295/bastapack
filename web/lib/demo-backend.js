@@ -96,7 +96,7 @@ export class DemoBackend {
     // demo logins (migration 0029): the owner (super admin), the shared staff login and a driver
     this.db.users ||= [
       { id: "u-admin", username: "admin", password: "9999", display_name: "עומר", tag: "super_admin", perms: [...PERM_KEYS], active: true, created_at: "2026-10-27T10:00:00Z" },
-      { id: "u-basta", username: "basta", password: "1234", display_name: "צוות החנות", tag: "employee", perms: ["private", "business", "prep", "deliver"], active: true, created_at: "2026-10-27T10:00:00Z" },
+      { id: "u-basta", username: "basta", password: "1234", display_name: "צוות החנות", tag: "employee", perms: ["private", "business", "business_pack", "prep", "deliver"], active: true, created_at: "2026-10-27T10:00:00Z" },
       { id: "u-driver", username: "nahag", password: "5555", display_name: "יוסי הנהג", tag: "driver", perms: ["deliver"], active: true, created_at: "2026-12-07T10:00:00Z" },
     ];
   }
@@ -386,6 +386,9 @@ export class DemoBackend {
     r.remaining = { after: done[0].order_id, ids, legs, total_seconds: legs.reduce((s, l) => s + l.seconds, 0), total_meters: legs.reduce((s, l) => s + l.meters, 0), computed_at: new Date().toISOString() };
     return clone(r);
   }
+  /** In the demo the note and the app's PDFs open from the browser's memory. */
+  async noteLink(orderId) { return URL.createObjectURL((await this.deliveryNote(orderId)).blob); }
+  async docLink(path, blob) { if (!this.role) fail("אין הרשאה"); return URL.createObjectURL(blob); }
   /** A tiny stand-in PDF for the delivery note (the real one comes from morning). */
   async deliveryNote(orderId) {
     const o = this.db.orders.find((x) => x.id === orderId);
