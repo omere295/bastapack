@@ -4,6 +4,7 @@
 
 import { todayIL, nextDeliveryDay, addDays, weekday } from "./days.js";
 import { metres, deliveryBlock } from "./route.js";
+import { checkUserChange, roleFor, normUsername, PERM_KEYS } from "./users.js";
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -90,17 +91,42 @@ export function demoSeed(today = todayIL()) {
 }
 
 export class DemoBackend {
-  constructor(seed = demoSeed()) { this.db = seed; this.role = null; }
+  constructor(seed = demoSeed()) {
+    this.db = seed; this.role = null; this.userId = null;
+    // demo logins (migration 0029): the owner (super admin), the shared staff login and a driver
+    this.db.users ||= [
+      { id: "u-admin", username: "admin", password: "9999", display_name: "עומר", tag: "super_admin", perms: [...PERM_KEYS], active: true, created_at: "2026-10-27T10:00:00Z" },
+      { id: "u-basta", username: "basta", password: "1234", display_name: "צוות החנות", tag: "employee", perms: ["private", "business", "prep", "deliver"], active: true, created_at: "2026-10-27T10:00:00Z" },
+      { id: "u-driver", username: "nahag", password: "5555", display_name: "יוסי הנהג", tag: "driver", perms: ["deliver"], active: true, created_at: "2026-12-07T10:00:00Z" },
+    ];
+  }
 
   async signIn(username, password) {
-    const u = String(username || "").trim().toLowerCase();
-    if (u === "admin" && password === "9999") this.role = "admin";
-    else if ((u === "basta" || u === "staff") && password === "1234") this.role = "employee";
-    else throw new Error("שם משתמש או סיסמה שגויים");
+    const u = normUsername(username) === "staff" ? "basta" : normUsername(username);
+    const user = this.db.users.find((x) => normUsername(x.username) === u && x.password === password);
+    if (!user || !user.active) throw new Error("שם משתמש או סיסמה שגויים");
+    this.userId = user.id; this.role = roleFor(user.tag, user.perms);
     return this.role;
   }
   async restore() { return this.role; }
-  signOut() { this.role = null; }
+  signOut() { this.role = null; this.userId = null; }
+  _me() { const u = this.db.users.find((x) => x.id === this.userId); if (!u) return null; const { password, ...rest } = u; return clone(rest); }
+  /** Same rules as the users Edge Function (web/lib/users.js checkUserChange). */
+  async users(b) {
+    const me = this._me();
+    const all = this.db.users.map(({ password, ...u }) => u);
+    if (b.action === "list") {
+      if (!me || (me.tag !== "super_admin" && !(me.perms || []).includes("users"))) fail("אין הרשאה לנהל משתמשים");
+      return { users: clone(all.map((u) => ({ ...u, last_sign_in_at: null }))) };
+    }
+    const check = checkUserChange(me, all, b);
+    if (check.error) fail(check.error);
+    if (b.action === "create") { const id = "u-" + uid(); this.db.users.push({ id, password: b.password, created_at: new Date().toISOString(), ...check.row }); return { ok: true, id }; }
+    const u = this.db.users.find((x) => x.id === b.id);
+    if (b.action === "delete") { this.db.users = this.db.users.filter((x) => x.id !== b.id); return { ok: true }; }
+    Object.assign(u, { display_name: check.row.display_name, tag: check.row.tag, perms: check.row.perms, active: check.row.active }, b.password ? { password: b.password } : {});
+    return { ok: true };
+  }
 
   async loadAll() {
     const admin = this.role === "admin";
@@ -113,6 +139,7 @@ export class DemoBackend {
       review: admin ? this.db.review.filter((r) => r.status === "review") : [],
       deliveries: this.db.deliveries,
       requests: admin ? clone(this.db.requests) : [],
+      me: this._me(),
       memory: admin ? this.db.memory.filter((m) => !m.deleted_at).map((m) => ({ ...m, clients: m.client_id ? { business_name: this.db.clients.find((c) => c.id === m.client_id)?.business_name } : null })) : [],
     });
   }
@@ -235,6 +262,23 @@ export class DemoBackend {
         if (o.status === "packed" && !o.order_items.some((i) => !i.removed_at)) { o.status = "new"; o.packed_at = null; }
         this._log("item_removed", o, { item: it.name }); return null;
       }
+      case "set_out_of_stock": { // same as public.set_out_of_stock (0029)
+        const it0 = this.db.orders.flatMap((o) => o.order_items).find((i) => i.id === a.p_item);
+        if (!it0) fail("הפריט לא נמצא");
+        const o = this._editable(it0.order_id), it = it0;
+        if (a.p_out) {
+          if (it.removed_at) return null;
+          Object.assign(it, { removed_at: new Date().toISOString(), out_of_stock: true, confirmed: false, final_amount: null });
+          if (o.status === "packed" && !o.order_items.some((i) => !i.removed_at)) { o.status = "new"; o.packed_at = null; }
+          this._log("out_of_stock", o, { item: it.name });
+        } else {
+          if (!it.removed_at || !it.out_of_stock) return null;
+          Object.assign(it, { removed_at: null, out_of_stock: false });
+          if (o.status === "packed") { o.status = "new"; o.packed_at = null; }
+          this._log("back_in_stock", o, { item: it.name });
+        }
+        return null;
+      }
       case "set_pickup": {
         const o = this._editable(a.p_order);
         if (o.kind !== "business" && this.role !== "admin") fail("אין הרשאה");
@@ -275,7 +319,8 @@ export class DemoBackend {
         const id = "o-" + uid();
         const o = { id, kind: p.kind, number, delivery_date: p.delivery_date, time_window: p.time_window || null, pickup: !!p.pickup,
           customer_name: p.customer_name || null, phone: p.phone || null, address: p.address || {}, delivery_fee: p.delivery_fee || 0,
-          client_id: p.client_id || null, status: "new", packed_at: null, deleted_at: null, morning_doc_number: null, source: "manual", order_items: [] };
+          client_id: p.client_id || null, status: "new", packed_at: null, deleted_at: null, morning_doc_number: null, source: "manual", order_items: [],
+          notes: (p.notes || "").trim() || null };
         p.items.forEach((i, idx) => {
           const pr = this.db.products.find((x) => x.id === i.product_id); if (!pr) fail("מוצר לא נמצא");
           this._catalogOk(p.kind, pr);

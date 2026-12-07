@@ -192,3 +192,69 @@ test("prep: together, the same product from both sections is one row", () => {
   assert.deepEqual([gyoza.planned, gyoza.packed, gyoza.diff], [2, 2, 0]);
   assert.equal(prepSummary([{ kind: "private", status: "new", order_items: [it("x", "kg", { ordered_kg: 1 })] }]).groups[0].rows[0].diff, null, "nothing packed yet: no difference");
 });
+
+// ---------- users and permissions (0029) ----------
+import { checkUserChange, roleFor, defaultPerms, usernameEmail, validUsername, PERM_KEYS } from "../web/lib/users.js";
+const SU = { id: "s", username: "admin", tag: "super_admin", perms: [], active: true };
+const AD = { id: "a", username: "dana", tag: "admin", perms: defaultPerms("admin"), active: true };
+const EM = { id: "e", username: "basta", tag: "employee", perms: defaultPerms("employee"), active: true };
+const ALL = [SU, AD, EM];
+
+test("tags give default permissions; a manager permission makes the database role admin", () => {
+  assert.deepEqual(defaultPerms("driver"), ["deliver"]);
+  assert.ok(!defaultPerms("admin").includes("users") && defaultPerms("super_admin").includes("users"));
+  assert.equal(roleFor("driver", ["deliver"]), "employee");
+  assert.equal(roleFor("employee", ["private", "fire"]), "admin");
+  assert.equal(roleFor("admin", []), "admin");
+});
+
+test("only the super admin manages admins; someone with 'users' manages employees and drivers with his own permissions", () => {
+  assert.ok(checkUserChange(SU, ALL, { action: "create", username: "yossi", password: "secret1", tag: "admin" }).row);
+  const mgr = { ...EM, id: "m", perms: [...defaultPerms("employee"), "users"] };
+  assert.match(checkUserChange(mgr, [...ALL, mgr], { action: "create", username: "x2", password: "secret1", tag: "admin" }).error, /סופר אדמין/);
+  assert.ok(checkUserChange(mgr, [...ALL, mgr], { action: "create", username: "x2", password: "secret1", tag: "driver" }).row);
+  assert.match(checkUserChange(mgr, [...ALL, mgr], { action: "create", username: "x2", password: "secret1", tag: "driver", perms: ["deliver", "fire"] }).error, /רק הרשאות שיש לך/);
+  assert.match(checkUserChange(mgr, [...ALL, mgr], { action: "update", id: "a", display_name: "x" }).error, /סופר אדמין/);
+  assert.match(checkUserChange(EM, ALL, { action: "list" }).error, /אין הרשאה/);
+});
+
+test("users cannot lock themselves out, and one super admin always stays", () => {
+  assert.match(checkUserChange(SU, ALL, { action: "update", id: "s", tag: "admin" }).error, /המשתמש שלך/);
+  assert.match(checkUserChange(SU, ALL, { action: "delete", id: "s" }).error, /המשתמש שלך/);
+  assert.ok(checkUserChange(SU, ALL, { action: "update", id: "s", display_name: "עומר", password: "newpass1" }).row, "own name and password can change");
+  const su2 = { ...SU, id: "s2", username: "boss2" };
+  assert.ok(checkUserChange(su2, [...ALL, su2], { action: "update", id: "s", tag: "admin" }).row, "with another super admin it is fine");
+  assert.match(checkUserChange(SU, ALL, { action: "create", username: "basta", password: "secret1", tag: "driver" }).error, /תפוס/);
+  assert.match(checkUserChange(SU, ALL, { action: "create", username: "new one", password: "secret1", tag: "driver" }).error, /שם משתמש/);
+  assert.match(checkUserChange(SU, ALL, { action: "create", username: "nn", password: "123", tag: "driver" }).error, /6 תווים/);
+  assert.deepEqual(checkUserChange(SU, ALL, { action: "update", id: "e", tag: "super_admin" }).row.perms, PERM_KEYS, "a super admin has everything");
+});
+
+test("usernames: the first two logins keep their addresses; Hebrew names work", () => {
+  assert.equal(usernameEmail("Admin"), "admin@bastadagim.co.il");
+  assert.equal(usernameEmail("basta"), "staff@bastadagim.co.il");
+  assert.equal(usernameEmail("yossi"), "yossi@team.bastadagim.co.il");
+  assert.match(usernameEmail("יוסי"), /^u-[0-9a-f]+@team\.bastadagim\.co\.il$/);
+  assert.ok(validUsername("יוסי") && !validUsername("a") && !validUsername("שם עם רווח"));
+});
+
+test("the users function uses the same rules as the app", () => {
+  assert.equal(readFileSync(new URL("../supabase/functions/_shared/users.js", import.meta.url), "utf8"), readFileSync(new URL("../web/lib/users.js", import.meta.url), "utf8"));
+});
+
+// ---------- רשימת משלוחים ----------
+import { dlistRows, shortCity, shortAddr, shortDate } from "../web/lib/dlist.js";
+test("delivery list: the paper form's short cities and addresses, at least 15 rows", () => {
+  assert.equal(shortCity("תל אביב-יפו"), "ת״א");
+  assert.equal(shortCity("Tel Aviv-Yafo"), "ת״א");
+  assert.equal(shortCity("רמת גן"), "ר״ג");
+  assert.equal(shortCity("הוד השרון"), "הוד״ש");
+  assert.equal(shortCity("חוות רונית"), "חוות רונית");
+  assert.equal(shortAddr({ street: "בר יוחאי", building: "16", floor: "6" }), "בר יוחאי 16 ק6");
+  assert.equal(shortAddr({ street: "השדות", building: "15", apt: "2" }), "השדות 15 ד2");
+  assert.equal(shortDate("2026-12-07"), "07\\12");
+  const rows = dlistRows([{ number: "B-1", delivery_date: "2026-12-07" }], () => ({ name: "בראסרי", phone: "050-9251425", address: { street: "מקווה ישראל", building: "22", city: "תל אביב" } }));
+  assert.equal(rows.length, 15);
+  assert.deepEqual(rows[0], { n: "1", name: "בראסרי", num: "B-1", date: "07\\12", phone: "050-9251425", addr: "מקווה ישראל 22", city: "ת״א", pkg: "" });
+  assert.equal(rows[14].n, "15");
+});

@@ -10,11 +10,13 @@ import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, bus
 import { buildCsv } from "./lib/csv.js";
 import { metres, firstRouteDay, routeLocked, deliveryBlock, routeLegs } from "./lib/route.js";
 import { imagesToPdf, sha256Hex, canonicalJson } from "./lib/pdf.js";
+import { DLIST_COLS, dlistRows } from "./lib/dlist.js";
+import { PERMS, TAGS, tagName, defaultPerms, cleanPerms, canManage, allowedPerms, validUsername, normUsername } from "./lib/users.js";
 import { prepSummary } from "./lib/prep.js";
 
 const DEMO = new URLSearchParams(location.search).has("demo");
 const B = DEMO ? new DemoBackend() : new SupabaseBackend({ url: SUPABASE_URL, key: SUPABASE_PUBLISHABLE_KEY, logins: LOGINS });
-window.__bastapack = { backend: B }; // used by automated tests
+window.__bastapack = { backend: B, lastPdf: () => ui.lastPdf }; // used by automated tests
 
 /* ---------- state ---------- */
 let D = null; // loaded data
@@ -25,6 +27,11 @@ const ui = {
   flash: null, opening: null, shake: null, scrollTo: null, focusId: null, adding: {}, deliverDay: null, log: null, routes: {}, routeBusy: false,
 };
 const isAdmin = () => ui.role === "admin";
+/** The signed-in user's permissions (staff_users, migration 0029). Without a row: the defaults of his login's role. */
+const me = () => (D && D.me) || null;
+const can = (p) => { const m = me(); if (m) return m.tag === "super_admin" || (m.perms || []).includes(p); return defaultPerms(isAdmin() ? "admin" : "employee").includes(p); };
+/** Screens this user may open, in home order. */
+const myScreens = () => ["private", "business", "deliver", "prep"].filter(can);
 const TODAY = () => todayIL();
 
 /* ---------- helpers ---------- */
@@ -96,6 +103,8 @@ async function reload() {
     try {
       D = index(await B.loadAll(addDays(TODAY(), -35)));
       ui.offline = false; ui.loaded = true;
+      // a user the admin switched off is signed out at once (his login is also blocked in Supabase)
+      if (D.me && D.me.active === false) { logout(); ui.loginErr = "המשתמש הושבת. פנו למנהל."; return; }
     } catch (e) {
       if (/להתחבר/.test(e.message)) { logout(); return; }
       ui.offline = true;
@@ -209,7 +218,7 @@ function render() {
   else {
     h += renderHeader();
     h += '<main class="' + (ui.busy ? "" : "") + '"><div class="wrap">' + (ui.loaded ? renderScreen() : '<div class="loading">טוען הזמנות…</div>') + "</div></main>";
-    if (ui.selectMode && isAdmin() && (ui.screen === "private" || ui.screen === "business")) h += renderBulk();
+    if (ui.selectMode && can("edit") && (ui.screen === "private" || ui.screen === "business")) h += renderBulk();
   }
   if (ui.modal) h += renderModal();
   if (ui.toast) h += '<div class="toast" role="status"><div>' + esc(ui.toast) + "</div></div>";
@@ -226,6 +235,7 @@ function render() {
   if (ui.scrollTo) { const el = document.getElementById("card-" + ui.scrollTo); if (el) setTimeout(() => el.scrollIntoView({ block: "start", behavior: reduced() ? "auto" : "smooth" }), 120); ui.scrollTo = null; }
   ui.flash = null; ui.opening = null; ui.shake = null;
   setupSignature();
+  if (ui.modal && ui.modal.type === "doc" && ui.modal.blob) drawDocPages(ui.modal);
 }
 
 function renderLogin() {
@@ -235,31 +245,32 @@ function renderLogin() {
     '<div class="field"><label for="lp">סיסמה</label><input id="lp" name="password" type="password" dir="ltr" autocomplete="current-password" required></div>' +
     (ui.loginErr ? '<div class="err">' + esc(ui.loginErr) + "</div>" : "") +
     '<button class="btn primary" type="submit"' + (ui.busy ? " disabled" : "") + ">" + (ui.busy ? "מתחבר…" : "כניסה") + "</button>" +
-    (DEMO ? '<div class="hint"><b>כניסה להדגמה</b><span>עובדים: basta / 1234 · מנהל: admin / 9999</span></div>' : "") +
+    (DEMO ? '<div class="hint"><b>כניסה להדגמה</b><span>עובדים: basta / 1234 · מנהל: admin / 9999 · נהג: nahag / 5555</span></div>' : "") +
     "</form></div></main>";
 }
 
-const TITLES = { prep: "הכנה", home: "", private: "פרטי", business: "עסקי", deliver: "משלוחים", diffs: "הפרשי מחיר", trash: "נמחקו לאחרונה", log: "יומן פעולות", settings: "הגדרות", review: "לבדיקה" };
+const TITLES = { users: "משתמשים והרשאות", prep: "הכנה", home: "", private: "פרטי", business: "עסקי", deliver: "משלוחים", diffs: "הפרשי מחיר", trash: "נמחקו לאחרונה", log: "יומן פעולות", settings: "הגדרות", review: "לבדיקה" };
 function renderHeader() {
   return '<header class="top"><div class="wrap">' +
     '<button class="brand" data-act="go:home" aria-label="בסטה דגים · מסך הבית"><img src="logo-white.png" alt="בסטה דגים"></button>' +
     '<div class="crumb">' + esc(TITLES[ui.screen] || "") + "</div>" +
     (ui.screen !== "home" ? '<button class="ghost" data-act="go:home">חזרה</button>' : "") +
-    '<span class="role ' + (isAdmin() ? "admin" : "") + '">' + (isAdmin() ? "מנהל" : "עובד") + "</span>" +
+    '<span class="role ' + (isAdmin() ? "admin" : "") + '">' + esc(me() ? (me().display_name || tagName(me().tag)) : isAdmin() ? "מנהל" : "עובד") + "</span>" +
     '<button class="ghost" data-act="logout">יציאה</button></div></header>';
 }
 
 function renderScreen() {
   switch (ui.screen) {
     case "home": return renderHome();
-    case "private": case "business": return renderSection(ui.screen);
-    case "deliver": return renderDeliver();
-    case "prep": return renderPrep();
-    case "diffs": return isAdmin() ? renderDiffs() : "";
-    case "trash": return isAdmin() ? renderTrash() : "";
-    case "log": return isAdmin() ? renderLog() : "";
-    case "settings": return isAdmin() ? renderSettings() : "";
-    case "review": return isAdmin() ? renderReview() : "";
+    case "private": case "business": return can(ui.screen) ? renderSection(ui.screen) : "";
+    case "deliver": return can("deliver") ? renderDeliver() : "";
+    case "prep": return can("prep") ? renderPrep() : "";
+    case "diffs": return can("prices") ? renderDiffs() : "";
+    case "trash": return can("edit") ? renderTrash() : "";
+    case "log": return can("edit") ? renderLog() : "";
+    case "settings": return can("settings") ? renderSettings() : "";
+    case "review": return can("edit") ? renderReview() : "";
+    case "users": return can("users") ? renderUsers() : "";
   }
   return "";
 }
@@ -271,26 +282,25 @@ function homeCount(kind) {
 }
 function renderHome() {
   let h = '<div class="home"><div class="bigs">' +
-    '<button class="big private" data-act="go:private"><span class="en">PRIVATE</span><span class="t">פרטי</span><span class="s num">' + esc(homeCount("private")) + "</span></button>" +
-    '<button class="big business" data-act="go:business"><span class="en">BUSINESS</span><span class="t">עסקי</span><span class="s num">' + esc(homeCount("business")) + "</span></button>" +
-    '</div><div class="tiles"><button class="tile" data-act="go:deliver"><b>משלוחים</b><span>עצירות לפי יום משלוח</span></button>' +
-    '<button class="tile" data-act="go:prep"><b>הכנה</b><span>כמה מכל מוצר יוצא, ומה נארז בפועל</span></button>';
-  if (isAdmin()) {
-    const diffs = live().filter((o) => o.kind === "private" && isPacked(o) && orderDiff(o) !== 0).length;
-    const rv = (D.review || []).length;
-    if (rv) h += '<button class="tile" data-act="go:review" style="border-color:var(--danger)"><b style="color:var(--danger)">מיילים לבדיקה</b><span class="num">' + rv + " הזמנות מהאתר שלא נקלטו אוטומטית</span></button>";
-    h += '<button class="tile" data-act="go:diffs"><b>הפרשי מחיר</b><span class="num">' + diffs + " הזמנות עם הפרש</span></button>" +
-      '<button class="tile" data-act="go:trash"><b>נמחקו לאחרונה</b><span class="num">' + D.orders.filter((o) => o.deleted_at).length + " הזמנות שנמחקו</span></button>" +
-      '<button class="tile" data-act="go:log"><b>יומן פעולות</b><span>מה נעשה ומתי</span></button>' +
-      '<button class="tile" data-act="go:settings"><b>הגדרות</b><span>מוצרים, לקוחות עסקיים, חגים</span></button>';
-  }
+    (can("private") ? '<button class="big private" data-act="go:private"><span class="en">PRIVATE</span><span class="t">פרטי</span><span class="s num">' + esc(homeCount("private")) + "</span></button>" : "") +
+    (can("business") ? '<button class="big business" data-act="go:business"><span class="en">BUSINESS</span><span class="t">עסקי</span><span class="s num">' + esc(homeCount("business")) + "</span></button>" : "") +
+    '</div><div class="tiles">' +
+    (can("deliver") ? '<button class="tile" data-act="go:deliver"><b>משלוחים</b><span>עצירות לפי יום משלוח</span></button>' : "") +
+    (can("prep") ? '<button class="tile" data-act="go:prep"><b>הכנה</b><span>כמה מכל מוצר יוצא, ומה נארז בפועל</span></button>' : "");
+  const rv = (D.review || []).length;
+  if (can("edit") && rv) h += '<button class="tile" data-act="go:review" style="border-color:var(--danger)"><b style="color:var(--danger)">מיילים לבדיקה</b><span class="num">' + rv + " הזמנות מהאתר שלא נקלטו אוטומטית</span></button>";
+  if (can("prices")) { const diffs = live().filter((o) => o.kind === "private" && isPacked(o) && orderDiff(o) !== 0).length; h += '<button class="tile" data-act="go:diffs"><b>הפרשי מחיר</b><span class="num">' + diffs + " הזמנות עם הפרש</span></button>"; }
+  if (can("edit")) h += '<button class="tile" data-act="go:trash"><b>נמחקו לאחרונה</b><span class="num">' + D.orders.filter((o) => o.deleted_at).length + " הזמנות שנמחקו</span></button>" +
+    '<button class="tile" data-act="go:log"><b>יומן פעולות</b><span>מה נעשה ומתי</span></button>';
+  if (can("settings")) h += '<button class="tile" data-act="go:settings"><b>הגדרות</b><span>מוצרים, לקוחות עסקיים, חגים</span></button>';
+  if (can("users")) h += '<button class="tile" data-act="go:users"><b>משתמשים והרשאות</b><span>הוספת משתמשים, תפקידים והרשאות</span></button>';
   return h + "</div></div>";
 }
 
 function renderSection(kind) {
   const groups = sectionGroups(kind);
   let h = '<div class="' + kind + '-sec"><div class="toolbar">';
-  if (isAdmin()) {
+  if (can("edit")) {
     h += '<button class="btn primary small" data-act="new:' + kind + '">+ הזמנה חדשה</button>' +
       '<button class="btn small" data-act="selmode" aria-pressed="' + ui.selectMode + '">' + (ui.selectMode ? "סיום בחירה" : "בחירה מרובה") + "</button>";
     if (ui.selectMode) h += '<button class="btn small" data-act="selall:' + kind + '">בחירת כל ה' + (kind === "private" ? "פרטיות" : "עסקיות") + "</button>";
@@ -308,7 +318,7 @@ function renderSection(kind) {
       '<span class="cnt num"><b>' + packed + "</b> / " + g.orders.length + " ארוזות</span></button>";
     if (open) {
       if (g.key !== "overdue" && weekday(g.key) === 0) h += '<div class="daynote">יום ראשון: איסוף עצמי בלבד</div>';
-      if (ui.selectMode && isAdmin()) h += '<label class="daysel"><input type="checkbox" data-act="selday:' + kind + ":" + g.key + '" ' + (g.orders.every((o) => ui.selected.has(o.id)) ? "checked" : "") + "> בחירת כל היום</label>";
+      if (ui.selectMode && can("edit")) h += '<label class="daysel"><input type="checkbox" data-act="selday:' + kind + ":" + g.key + '" ' + (g.orders.every((o) => ui.selected.has(o.id)) ? "checked" : "") + "> בחירת כל היום</label>";
       h += '<div class="list">';
       let pickHead = false;
       for (const o of g.orders) {
@@ -373,7 +383,7 @@ function renderHistCard(o) {
 
 function renderCard(o) {
   const open = ui.open.has(o.id);
-  const sel = ui.selectMode && isAdmin();
+  const sel = ui.selectMode && can("edit");
   const its = items(o);
   const allConfirmed = its.length > 0 && its.every((i) => i.confirmed);
   const cls = ["card", o.pickup ? "pickup" : "", isPacked(o) ? "packed" : "", open ? "open" : "", isFired(o) ? "fired" : "", ui.flash === o.id ? "flash" : "", ui.shake === o.id ? "shake" : ""].join(" ");
@@ -392,12 +402,12 @@ function renderCard(o) {
     l2 = (c.contact_name ? "<span>" + esc(c.contact_name) + "</span>" : "") + '<span class="ph num">' + esc(c.phone || "") + "</span>" + (o.pickup ? "" : "<span>" + esc(fullAddr(dAddr(o))) + (oneTime(o) ? " (לפעם הזו)" : "") + "</span>");
     if (c.legal_name || c.company_number) l3 = '<span class="l3 num">' + esc(c.legal_name || "") + (c.company_number ? " · ח.פ. " + esc(c.company_number) : "") + "</span>";
   }
-  if (isPacked(o) && o.kind === "private" && isAdmin()) { const d = orderDiff(o); if (d) l1 += '<span class="chip ' + (d > 0 ? "warn" : "ok") + ' num">הפרש ' + (d > 0 ? "לחיוב " : "לזיכוי ") + nis(Math.abs(d)) + "</span>"; }
+  if (isPacked(o) && o.kind === "private" && can("prices")) { const d = orderDiff(o); if (d) l1 += '<span class="chip ' + (d > 0 ? "warn" : "ok") + ' num">הפרש ' + (d > 0 ? "לחיוב " : "לזיכוי ") + nis(Math.abs(d)) + "</span>"; }
   let h = '<article class="' + cls + '" id="card-' + o.id + '"><div class="ch ' + (sel ? "" : "nosel") + '">';
   if (sel) h += '<label class="selbox"><input type="checkbox" aria-label="בחירת הזמנה ' + esc(o.number) + '" data-act="sel:' + o.id + '" ' + (ui.selected.has(o.id) ? "checked" : "") + "></label>";
   h += '<button class="info" data-act="toggle:' + o.id + '" aria-expanded="' + open + '"><span class="l1">' + l1 + '</span><span class="l2">' + l2 + "</span>" + l3 + "</button>" +
     '<div class="packcell"><div><button class="packbox ' + (!isPacked(o) && allConfirmed ? "ready" : "") + '" data-act="pack:' + o.id + '" aria-pressed="' + isPacked(o) + '" aria-label="' + (isPacked(o) ? "ארוזה. לחיצה לביטול אריזה" : "סימון כארוזה") + '">' + CHECK + '</button><div class="packlbl">' + (isPacked(o) ? "ארוזה" : "ארוזה?") + "</div>" +
-    (isAdmin() && o.kind === "business" && o.status === "packed" ? '<button class="firemini" data-act="fire:' + o.id + '">FIRE</button>' : "") + "</div></div></div>";
+    (can("fire") && o.kind === "business" && o.status === "packed" ? '<button class="firemini" data-act="fire:' + o.id + '">FIRE</button>' : "") + "</div></div></div>";
   if (open) h += renderBody(o);
   return h + "</article>";
 }
@@ -406,7 +416,8 @@ function renderBody(o) {
   const editing = ui.editing.has(o.id);
   const locked = isFired(o);
   let h = '<div class="body ' + (ui.opening === o.id ? "opening" : "") + '"><div class="items">';
-  const bt = o.kind === "business" && isAdmin() ? bizTotal(o) : null;
+  const bt = o.kind === "business" && can("prices") ? bizTotal(o) : null;
+  if (o.notes) h += '<div class="onote"><b>הערות:</b> ' + esc(o.notes) + "</div>";
   for (const it of items(o)) {
     const key = o.id + ":" + it.id;
     const p = unitPrice(o, it);
@@ -417,14 +428,15 @@ function renderBody(o) {
         : "הוזמן " + kg(it.ordered_kg || 0) + " ק״ג")
       : (siteQty ? "" : "הוזמנו " + fmt(Number(it.ordered_count || 0)) + " יח׳");
     if (it.added_during_packing) meta = "נוסף בעת האריזה";
-    if (isAdmin() && p != null) meta += (meta ? " · " : "") + nis(round2(p)) + (it.unit === "kg" ? "/ק״ג" : "/יח׳") + (bt && bt.lines[it.id] != null ? " = " + nis(bt.lines[it.id]) : "");
+    if (can("prices") && p != null) meta += (meta ? " · " : "") + nis(round2(p)) + (it.unit === "kg" ? "/ק״ג" : "/יח׳") + (bt && bt.lines[it.id] != null ? " = " + nis(bt.lines[it.id]) : "");
     h += '<div class="item"><div><div class="iname">' + esc(it.name) + (it.option ? '<span class="chip opt">' + esc(it.option) + "</span>" : "") +
-      (isAdmin() && o.kind === "business" && p == null ? '<span class="chip warn">אין מחיר שמור</span>' : "") + "</div>" +
+      (can("prices") && o.kind === "business" && p == null ? '<span class="chip warn">אין מחיר שמור</span>' : "") + "</div>" +
       siteQty + (meta ? '<div class="imeta num">' + esc(meta) + "</div>" : "") + (it.note ? '<div class="inote">הערת לקוח: ' + esc(it.note) + "</div>" : "") +
+      (!locked && (!it.confirmed || editing) ? '<button class="oos" data-act="oos:' + key + '">אין במלאי</button>' : "") +
       (ui.errs[key] ? '<div class="err">' + esc(ui.errs[key]) + "</div>" : "") + '</div><div class="wcell">';
     if (it.confirmed && !editing) {
       h += '<span class="final num">' + CHECK.replace("<svg", '<svg width="20" height="20" stroke="currentColor"') + amtText(it, it.final_amount) + "</span>";
-      if (isAdmin() && o.kind === "private") { const d = itemDiff(o, it); if (Math.abs(d) >= 0.01) h += '<span class="diff num ' + (d > 0 ? "pos" : "neg") + '">' + (d > 0 ? "+" : "") + nis(d) + "</span>"; }
+      if (can("prices") && o.kind === "private") { const d = itemDiff(o, it); if (Math.abs(d) >= 0.01) h += '<span class="diff num ' + (d > 0 ? "pos" : "neg") + '">' + (d > 0 ? "+" : "") + nis(d) + "</span>"; }
     } else if (!locked) {
       const val = ui.drafts[key] ?? (it.final_amount ?? "");
       h += '<input class="winput" id="w-' + key + '" data-key="' + key + '" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="' + (it.unit === "kg" ? "משקל סופי" : "כמות סופית") + " " + esc(it.name) + '" value="' + esc(val) + '"><span class="unit">' + unitLbl(it) + "</span>" +
@@ -433,7 +445,14 @@ function renderBody(o) {
     }
     h += "</div></div>";
   }
-  if (!items(o).length) h += '<div class="empty">אין פריטים</div>';
+  // out of stock (migration 0029): off the order (same money as a removed item), shown so it can be brought back
+  for (const it of o.order_items.filter((x) => x.removed_at && x.out_of_stock).sort((a, b) => a.position - b.position)) {
+    const d = can("prices") && o.kind === "private" ? itemDiff(o, it) : 0;
+    h += '<div class="item oosrow"><div><div class="iname">' + esc(it.name) + ' <span class="chip warn">אין במלאי</span></div>' +
+      '<div class="imeta num">' + (o.kind === "private" ? "לא נארז. " + (d ? "זיכוי ללקוח " + nis(Math.abs(d)) : "") : "לא נארז ולא יחויב") + "</div></div>" +
+      '<div class="wcell">' + (!locked ? '<button class="btn small" data-act="instock:' + o.id + ":" + it.id + '">יש במלאי</button>' : "") + "</div></div>";
+  }
+  if (!items(o).length && !o.order_items.some((x) => x.removed_at && x.out_of_stock)) h += '<div class="empty">אין פריטים</div>';
   if (bt) {
     const fee = bt.fee, ship = bt.shipping;
     if (fee) h += '<div class="item fee"><div><div class="iname">' + esc(feeName()) + '</div><div class="imeta num">' + kg(fee.kg) + " ק״ג × " + nis(fee.price) + " · לפי משקל ההזמנה, נוסף אוטומטית</div></div>" +
@@ -456,18 +475,20 @@ function renderBody(o) {
   if (!locked) h += '<button class="btn small" data-act="edit:' + o.id + '">' + (editing ? "סיום עריכה" : "עריכה") + "</button>";
   if (locked && o.morning_doc_id) h += '<button class="btn small" data-act="docpdf:' + o.id + '">תעודת משלוח</button>';
   h += '<span class="grow"></span>';
-  if (isAdmin()) {
+  if (can("prices")) {
     if (o.kind === "private") { if (isPacked(o)) { const d = orderDiff(o); h += '<span class="total num">הפרש: <b>' + (d ? (d > 0 ? "לחיוב " : "לזיכוי ") + nis(Math.abs(d)) : "אין") + "</b></span>"; } }
     else { h += '<span class="total num">סה״כ ' + (isPacked(o) ? "" : "משוער") + ": <b>" + nis(bt.total) + "</b>" + (bt.missing.length ? " (חסרים מחירים)" : "") + "</span>"; }
+  }
+  if (can("edit")) {
     if (locked) h += '<button class="btn small" data-act="reopen:' + o.id + '" style="color:var(--danger)">עריכה</button>';
     else h += '<button class="btn small" data-act="details:' + o.id + '">פרטי הזמנה</button>';
     h += '<button class="btn small" data-act="del:' + o.id + '" style="color:var(--danger)">מחיקה</button>';
-    if (o.kind === "business" && !locked) h += '<button class="btn small sea" data-act="fire:' + o.id + '">FIRE</button>';
-    if (delivered(o.id)) h += '<button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button>';
   }
+  if (can("fire") && o.kind === "business" && !locked) h += '<button class="btn small sea" data-act="fire:' + o.id + '">FIRE</button>';
+  if (isAdmin() && delivered(o.id)) h += '<button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button>';
   h += "</div>";
-  if (locked) h += '<div class="msg info">' + (isAdmin() ? "ההזמנה הופקה כתעודת משלוח #" + esc(o.morning_doc_number) + " במורנינג ולכן נעולה. לתיקון לוחצים עריכה." : "ההזמנה הופקה כתעודת משלוח במורנינג ולכן נעולה. תיקונים רק דרך המנהל.") + "</div>";
-  else if (prevDoc(o) && isAdmin()) h += '<div class="msg bad">ההזמנה נפתחה לעריכה אחרי שהופקה. תעודת משלוח #' + esc(prevDoc(o)) + " עדיין קיימת במורנינג: לבטל אותה שם, ולסיום ללחוץ FIRE כדי להפיק תעודה חדשה.</div>";
+  if (locked) h += '<div class="msg info">' + (can("edit") ? "ההזמנה הופקה כתעודת משלוח #" + esc(o.morning_doc_number) + " במורנינג ולכן נעולה. לתיקון לוחצים עריכה." : "ההזמנה הופקה כתעודת משלוח במורנינג ולכן נעולה. תיקונים רק דרך המנהל.") + "</div>";
+  else if (prevDoc(o) && can("edit")) h += '<div class="msg bad">ההזמנה נפתחה לעריכה אחרי שהופקה. תעודת משלוח #' + esc(prevDoc(o)) + " עדיין קיימת במורנינג: לבטל אותה שם, ולסיום ללחוץ FIRE כדי להפיק תעודה חדשה.</div>";
   return h + "</div>";
 }
 
@@ -489,13 +510,48 @@ function renderDocModal(m) {
     (o.morning_doc_emailed ? " · נשלחה במייל ל-" + esc(o.morning_doc_emailed) : o.morning_doc_emailed === "" ? " · לא נשלחה במייל (ללקוח אין מייל במורנינג)" : "") + "</p>";
   if (m.loading) h += '<p class="muted">טוען את התעודה ממורנינג…</p>';
   else if (m.err) h += '<div class="msg bad">' + esc(m.err) + "</div>";
-  // shown inside the window only where the browser can show PDFs there (not on Android phones); the buttons work everywhere
-  else if (navigator.pdfViewerEnabled) h += '<iframe class="pdfview" title="תעודת משלוח" src="' + docUrl + '"></iframe>';
-  else h += '<p class="msg info">התעודה מוכנה. אפשר להוריד, לשתף או לפתוח אותה.</p>';
+  else {
+    // drawn by pdf.js to the width of the window, on every phone; zoom with the buttons (or pinch on the page)
+    h += '<div class="pdfbar no-print"><button class="btn small" data-act="doc-zoom:out" aria-label="הקטנה" ' + ((m.zoom || 1) <= 1 ? "disabled" : "") + '>−</button>' +
+      '<span class="num muted">' + Math.round((m.zoom || 1) * 100) + '%</span><button class="btn small" data-act="doc-zoom:in" aria-label="הגדלה" ' + ((m.zoom || 1) >= 3 ? "disabled" : "") + ">+</button></div>" +
+      (m.viewErr ? '<p class="msg info">' + esc(m.viewErr) + "</p>" : '<div id="pdfpages" class="pdfpages" role="img" aria-label="תעודת משלוח">' + (m.canvases ? "" : '<p class="muted">מציג…</p>') + "</div>");
+  }
   h += '<div class="mact">';
   if (!m.loading && !m.err) h += '<a class="btn primary" href="' + docUrl + '" download="' + esc(docName(o)) + '">הורדה</a>' +
     '<button class="btn" data-act="doc-share">שיתוף</button><a class="btn" href="' + docUrl + '" target="_blank" rel="noopener">פתיחה בחלון</a>';
   return h + '<button class="btn" data-act="m-close">סגירה</button></div>';
+}
+let pdfLib = null;
+const PDFJS = new URL("./vendor/pdfjs/", import.meta.url).href;
+async function pdfjs() {
+  if (!pdfLib) { pdfLib = await import(PDFJS + "pdf.mjs"); pdfLib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.mjs"; }
+  return pdfLib;
+}
+/** Draws the note's pages on canvases as wide as the window (times the zoom); kept, so a re-render does not redraw. */
+async function drawDocPages(m) {
+  const box = document.getElementById("pdfpages"); if (!box) return;
+  const width = Math.max(240, box.clientWidth - 2), z = m.zoom || 1, key = width + ":" + z;
+  if (m.pagesKey === key && m.canvases) { if (box.firstChild !== m.canvases[0]) box.replaceChildren(...m.canvases); return; }
+  if (m.drawing === key) return;
+  m.drawing = key;
+  try {
+    const lib = await pdfjs();
+    m.pdf ||= await lib.getDocument({ data: new Uint8Array(await m.blob.arrayBuffer()), cMapUrl: PDFJS + "cmaps/", cMapPacked: true,
+      standardFontDataUrl: PDFJS + "standard_fonts/", isEvalSupported: false }).promise;
+    const canvases = [];
+    for (let i = 1; i <= m.pdf.numPages; i++) {
+      const page = await m.pdf.getPage(i);
+      const cssW = width * z, scale = Math.min(cssW * Math.min(window.devicePixelRatio || 1, 2), 3000) / page.getViewport({ scale: 1 }).width;
+      const vp = page.getViewport({ scale });
+      const cv = document.createElement("canvas");
+      cv.width = Math.floor(vp.width); cv.height = Math.floor(vp.height); cv.className = "pdfpage"; cv.style.width = cssW + "px";
+      await page.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
+      canvases.push(cv);
+    }
+    if (m.drawing === key) { m.canvases = canvases; m.pagesKey = key; }
+  } catch (e) { console.error(e); m.viewErr = "לא הצלחתי להציג את התעודה כאן. אפשר להוריד אותה או לפתוח אותה בחלון."; }
+  if (m.drawing === key) m.drawing = null;
+  if (ui.modal === m) render();
 }
 function shareDoc() {
   const m = ui.modal, o = findOrder(m.id) || {}, name = docName(o);
@@ -550,6 +606,79 @@ function renderBoxModal(m) {
     '<div class="field"><label for="bx-kg">משקל ארגז (ק״ג)</label><input id="bx-kg" class="num" inputmode="decimal" dir="ltr" value="' + esc(p.box_kg != null ? Number(p.box_kg) : "") + '"></div></div>' +
     (m.err ? '<div class="msg bad">' + esc(m.err) + "</div>" : "") +
     '<div class="mact"><button class="btn primary" data-act="m-box">שמירה</button>' + (p.box_units ? '<button class="btn" data-act="m-box-clear">בלי ארגז</button>' : "") + '<button class="btn" data-act="m-close">ביטול</button></div>';
+}
+
+/* ---------- users and permissions (migration 0029, users Edge Function) ---------- */
+function loadUsers() {
+  ui.users = { loading: true, list: ui.users?.list || null, err: "" };
+  B.users({ action: "list" }).then((r) => { ui.users = { list: r.users || [], loading: false, err: "" }; })
+    .catch((e) => { ui.users = { list: null, loading: false, err: e.message }; }).finally(render);
+}
+const permNames = (u) => (u.tag === "super_admin" ? "הכול" : PERMS.filter(([k]) => (u.perms || []).includes(k)).map(([, n]) => n).join(" · ") || "אין");
+function renderUsers() {
+  if (!ui.users) { loadUsers(); return '<div class="panel"><p class="muted">טוען…</p></div>'; }
+  const st = ui.users, mine = me();
+  let h = '<div class="toolbar"><button class="btn primary small" data-act="user-new">+ משתמש חדש</button><span class="grow"></span></div>' +
+    '<div class="panel"><h2>משתמשים והרשאות</h2><p>לכל משתמש יש תפקיד שנותן הרשאות ברירת מחדל, ואפשר לשנות את ההרשאות לכל משתמש בנפרד. ' +
+    (mine && mine.tag === "super_admin" ? "רק סופר אדמין מנהל מנהלים וסופר אדמינים." : "אפשר לנהל עובדים ונהגים.") + "</p>";
+  if (st.err) h += '<div class="msg bad">' + esc(st.err) + "</div>";
+  if (st.loading && !st.list) h += '<p class="muted">טוען…</p>';
+  if (st.list) h += '<div class="tscroll"><table class="t users"><thead><tr><th>שם</th><th>שם משתמש</th><th>תפקיד</th><th>הרשאות</th><th></th></tr></thead><tbody>' +
+    st.list.map((u) => '<tr class="' + (u.active ? "" : "muted") + '"><td>' + esc(u.display_name || "") + (mine && u.id === mine.id ? ' <span class="chip">את/ה</span>' : "") + (u.active ? "" : ' <span class="chip warn">מושבת</span>') +
+      '</td><td dir="ltr" class="num">' + esc(u.username) + "</td><td>" + esc(tagName(u.tag)) + '</td><td class="perms">' + esc(permNames(u)) + "</td><td>" +
+      (canManage(mine, u.tag) ? '<button class="btn small" data-act="user-edit:' + u.id + '">עריכה</button>' : "") + "</td></tr>").join("") + "</tbody></table></div>";
+  return h + "</div>";
+}
+function openUserForm(id) {
+  const u = id ? (ui.users.list || []).find((x) => x.id === id) : null;
+  ui.modal = { type: "user", id: id || null, v: u ? { display_name: u.display_name, username: u.username, tag: u.tag, perms: [...(u.perms || [])], active: u.active }
+    : { display_name: "", username: "", tag: "employee", perms: defaultPerms("employee"), active: true }, wide: true };
+  render();
+}
+function syncUserForm() {
+  const m = ui.modal; if (!m || m.type !== "user") return;
+  m.v.display_name = gv("us-name"); if (!m.id) m.v.username = gv("us-user"); m.v.password = gv("us-pass");
+  const t = gv("us-tag"); if (t) m.v.tag = t;
+  m.v.perms = [...document.querySelectorAll("[data-uperm]")].filter((x) => x.checked).map((x) => x.dataset.uperm);
+  const a = document.getElementById("us-active"); if (a) m.v.active = a.checked;
+}
+function renderUserModal(m) {
+  const v = m.v, mine = me(), self = mine && m.id === mine.id;
+  const tags = TAGS.filter(([k]) => canManage(mine, k));
+  const allowed = allowedPerms(mine), sa = v.tag === "super_admin";
+  return '<h3 id="m-title">' + (m.id ? "עריכת משתמש" : "משתמש חדש") + "</h3>" +
+    '<div class="grid2">' + fld("us-name", "שם (מוצג באפליקציה)", v.display_name) +
+    (m.id ? '<div class="field"><label>שם משתמש</label><div class="num" dir="ltr" style="padding:12px 0">' + esc(v.username) + "</div></div>"
+      : '<div class="field"><label for="us-user">שם משתמש (לכניסה)</label><input id="us-user" dir="ltr" autocapitalize="none" autocomplete="off" value="' + esc(v.username || "") + '"></div>') +
+    '<div class="field"><label for="us-pass">' + (m.id ? "סיסמה חדשה (ריק = בלי שינוי)" : "סיסמה") + '</label><input id="us-pass" type="text" dir="ltr" autocomplete="new-password" value="' + esc(v.password || "") + '" placeholder="6 תווים לפחות"></div>' +
+    '<div class="field"><label for="us-tag">תפקיד</label><select id="us-tag" data-utag="1" ' + (self ? "disabled" : "") + ">" + tags.map(([k, n]) => '<option value="' + k + '" ' + (k === v.tag ? "selected" : "") + ">" + esc(n) + "</option>").join("") + "</select></div></div>" +
+    '<fieldset class="uperms"><legend>הרשאות' + (sa ? " (לסופר אדמין יש הכול)" : "") + "</legend>" +
+    PERMS.map(([k, n]) => { const on = sa || v.perms.includes(k), dis = sa || self || !allowed.includes(k);
+      return '<label class="chk"><input type="checkbox" data-uperm="' + k + '" ' + (on ? "checked" : "") + (dis ? " disabled" : "") + "> " + esc(n) + "</label>"; }).join("") + "</fieldset>" +
+    (m.id && !self ? '<label class="chk"><input type="checkbox" id="us-active" ' + (v.active ? "checked" : "") + "> פעיל (משתמש מושבת לא יכול להיכנס)</label>" : "") +
+    '<p class="muted">שינוי בהרשאות מופיע מיד במסכים. ההרשאה בשרת מתעדכנת בכניסה הבאה של המשתמש, או תוך שעה.</p>' +
+    (m.err ? '<div class="msg bad">' + esc(m.err) + "</div>" : "") +
+    '<div class="mact"><button class="btn primary" data-act="m-user-save" ' + (ui.busy ? "disabled" : "") + ">" + (m.id ? "שמירה" : "הוספה") + "</button>" +
+    (m.id && !self && mine && mine.tag === "super_admin" ? '<button class="btn danger" data-act="m-user-del">מחיקה</button>' : "") +
+    '<button class="btn" data-act="m-close">ביטול</button></div>';
+}
+async function saveUser(del) {
+  if (!del) syncUserForm();
+  const m = ui.modal, v = m.v;
+  if (!m.id && !validUsername(v.username)) { m.err = "שם משתמש: 2–30 אותיות (עברית או אנגלית), ספרות, נקודה או מקף, בלי רווחים"; render(); return; }
+  if (!m.id && (v.password || "").length < 6) { m.err = "סיסמה של 6 תווים לפחות"; render(); return; }
+  if (m.id && v.password && v.password.length < 6) { m.err = "סיסמה של 6 תווים לפחות"; render(); return; }
+  const body = del ? { action: "delete", id: m.id }
+    : m.id ? { action: "update", id: m.id, display_name: v.display_name, tag: v.tag, perms: cleanPerms(v.tag, v.perms), active: v.active, ...(v.password ? { password: v.password } : {}) }
+    : { action: "create", username: normUsername(v.username), display_name: v.display_name, password: v.password, tag: v.tag, perms: cleanPerms(v.tag, v.perms) };
+  ui.busy = true; m.err = null; render();
+  try {
+    await B.users(body);
+    ui.modal = null;
+    toast(del ? "המשתמש נמחק" : m.id ? "נשמר" : "המשתמש נוסף. שם משתמש: " + normUsername(v.username));
+    ui.busy = false; loadUsers(); await reload();
+  } catch (e) { m.err = e.message; ui.busy = false; }
+  render();
 }
 
 function renderBulk() {
@@ -715,7 +844,8 @@ function renderDeliver() {
     '<div class="rowform no-print">' +
     (canOrder ? '<button class="btn small sea" data-act="route-opt:' + day + '" ' + (ui.routeBusy ? "disabled" : "") + ">" + (ui.routeBusy ? "מחשב מסלול…" : r ? "סידור מסלול מחדש" : "סידור מסלול אוטומטי") + "</button>" : "") +
     (toLoad.length ? '<button class="btn small sea" data-act="pickall:' + day + '">כל הארוזות נאספו (' + toLoad.length + ")</button>" : "") +
-    '<button class="btn small" data-act="route-pdf" ' + (stops.length ? "" : "disabled") + ">ייצוא PDF</button>" +
+    '<button class="btn small" data-act="dlist:' + day + '" ' + (stops.length && !ui.dlistBusy ? "" : "disabled") + ">" + (ui.dlistBusy ? "מכין PDF…" : "ייצוא PDF") + "</button>" +
+    '<button class="btn small" data-act="route-pdf" ' + (stops.length ? "" : "disabled") + ">הדפסה</button>" +
     maps.map((u, k) => '<a class="btn small" href="' + esc(u) + '" target="_blank" rel="noopener">' + (maps.length > 1 ? "מפה " + (k + 1) + "/" + maps.length : "פתיחה במפות Google") + "</a>").join("") + "</div>" +
     (maps.length > 1 ? '<p class="stamp no-print">Google Maps מקבל עד ' + MAP_STOPS + " עצירות בכל פעם, לכן המסלול מחולק ל-" + maps.length + " חלקים. כל חלק מתחיל איפה שהקודם נגמר.</p>" : "") +
     (r ? '<p class="stamp no-print">' + (r.optimized ? "מסלול מהיר ביותר לפי Google" : "סדר ידני") + " · עודכן " + esc(hhmm(r.computed_at)) + (locked ? " · נעול לשינויים" : canOrder && stops.length > 1 ? " · לשינוי הסדר גוררים את ⋮⋮" : "") + "</p>"
@@ -974,6 +1104,66 @@ async function proofPdf(id) {
     { title: "אישור מסירה " + o.number, subject: oName(o) + " · " + fullTime(d.delivered_at), created: made });
   return new File([bytes], "delivery-" + String(o.number).replace(/[^\w-]/g, "") + ".pdf", { type: "application/pdf" });
 }
+/* ---------- רשימת משלוחים (PDF in the owner's paper format, web/lib/dlist.js) ---------- */
+async function dlistPdf(day) {
+  const stops = deliverStops(day);
+  const rows = dlistRows(stops, (o) => { const c = o.kind === "business" ? client(o.client_id) : null; return { name: oName(o), phone: c ? c.phone || o.phone : o.phone, address: dAddr(o) }; });
+  const W = 1240, H = 1754, M = 70, TW = W - 2 * M, TITLE = 64, HEAD = 50, ROW = 46, font = getComputedStyle(document.body).fontFamily || "sans-serif";
+  if (document.fonts && document.fonts.ready) await document.fonts.ready;
+  const perPage = Math.floor((H - 2 * M - TITLE - HEAD) / ROW);
+  const pages = [];
+  for (let start = 0; start < rows.length; start += perPage) {
+    const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, W, H); g.strokeStyle = "#000"; g.fillStyle = "#000"; g.lineWidth = 2;
+    // column edges, right to left
+    const xs = [W - M]; for (const [, , w] of DLIST_COLS) xs.push(xs[xs.length - 1] - w * TW);
+    const cell = (text, i, y, h, { bold = false, ltr = false, center = false, under = false } = {}) => {
+      if (!text) return;
+      const right = xs[i] - 8, width = xs[i] - xs[i + 1] - 16;
+      let size = 24; g.font = (bold ? "700 " : "400 ") + size + "px " + font;
+      while (g.measureText(text).width > width && size > 15) { size--; g.font = (bold ? "700 " : "400 ") + size + "px " + font; }
+      let t = text; while (g.measureText(t).width > width && t.length > 1) t = t.slice(0, -2) + "…";
+      g.direction = ltr ? "ltr" : "rtl"; g.textAlign = center ? "center" : "right";
+      const x = center ? (xs[i] + xs[i + 1]) / 2 : right, ty = y + h / 2 + size * 0.36;
+      g.fillText(t, x, ty);
+      if (under) { const tw = g.measureText(t).width, x0 = center ? x - tw / 2 : x - tw; g.fillRect(x0, ty + 4, tw, 2); }
+    };
+    let y = M;
+    g.strokeRect(M, y, TW, TITLE);
+    g.font = "700 30px " + font; g.direction = "rtl"; g.textAlign = "center"; g.fillText("רשימת משלוחים", W / 2, y + TITLE / 2 + 11);
+    y += TITLE;
+    g.strokeRect(M, y, TW, HEAD);
+    DLIST_COLS.forEach(([, label], i) => cell(label, i, y, HEAD, { bold: true, center: true, under: true }));
+    const top = y; y += HEAD;
+    for (const r of rows.slice(start, start + perPage)) {
+      g.strokeRect(M, y, TW, ROW);
+      DLIST_COLS.forEach(([k], i) => cell(r[k], i, y, ROW, { ltr: k === "phone" || k === "num" || k === "date", center: k === "n" || k === "date" }));
+      y += ROW;
+    }
+    for (const x of xs.slice(1, -1)) g.fillRect(x - 1, top, 2, y - top);
+    g.direction = "rtl"; g.textAlign = "right"; g.font = "400 18px " + font; g.fillStyle = "#666";
+    g.fillText(setting("shop_name", "בסטה דגים") + " · " + dayLabel(day) + (rows.length > perPage ? " · עמוד " + (pages.length + 1) : ""), W - M, H - M / 2);
+    pages.push(cv);
+  }
+  const jpegs = await Promise.all(pages.map((p) => new Promise((res) => p.toBlob((b) => res(b), "image/jpeg", 0.92))));
+  const bytes = imagesToPdf(await Promise.all(jpegs.map(async (b) => ({ jpeg: new Uint8Array(await b.arrayBuffer()), width: W, height: H }))), { title: "רשימת משלוחים " + day, created: new Date() });
+  return new File([bytes], "deliveries-" + day + ".pdf", { type: "application/pdf" });
+}
+async function shareOrDownload(file) {
+  ui.lastPdf = file; // kept for the tests
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: file.name }); return; }
+    catch (e) { if (e && e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+async function exportDlist(day) {
+  if (ui.dlistBusy) return;
+  ui.dlistBusy = true; render();
+  try { await shareOrDownload(await dlistPdf(day)); } catch (e) { toast(e.message || "יצירת ה-PDF נכשלה"); }
+  ui.dlistBusy = false; render();
+}
 /** Opens the phone's share sheet (WhatsApp, mail…) with the PDF, or downloads it where sharing files is not possible. */
 async function shareProof(m) {
   if (!m || m.making) return;
@@ -1225,6 +1415,8 @@ function renderModal() {
       (m.err ? '<div class="err">' + esc(m.err) + "</div>" : "") + '<div class="mact"><button class="btn primary" data-act="m-csv">ייצוא</button><button class="btn" data-act="m-close">ביטול</button></div>';
   } else if (m.type === "csvtext") {
     h += '<h3 id="m-title">הקובץ מוכן</h3><p>הדפדפן לא אפשר הורדה. העתיקו את התוכן והדביקו בגיליון.</p><textarea class="csv" id="csvtext" readonly>' + esc(m.text) + '</textarea><div class="mact"><button class="btn primary" data-act="m-copy">העתקה</button><button class="btn" data-act="m-close">סגירה</button></div>';
+  } else if (m.type === "user") {
+    h += renderUserModal(m);
   } else if (m.type === "doc") {
     h += renderDocModal(m);
   } else if (m.type === "bulkedit") {
@@ -1297,10 +1489,12 @@ function renderOrderForm(m) {
         fld("f-ccontact", "איש קשר", v.ccontact) + fld("f-cphone", "טלפון הלקוח", v.cphone);
     }
   }
+  h += '<div class="field" style="grid-column:1/-1"><label for="f-notes">הערות</label><textarea id="f-notes" rows="2" placeholder="הערה להזמנה כולה, למשל שעה או הוראת מסירה">' + esc(v.notes || "") + "</textarea></div>";
   h += "</div>";
   if (isNew) {
-    h += "<p>" + (m.kind === "business" ? "פריטים ממורנינג. המחיר ללקוח נשמר ונשאר עד שמשנים אותו." : "פריטים") + "</p>";
+    h += '<p class="irows-head">' + (m.kind === "business" ? "פריטים ממורנינג. המחיר ללקוח נשמר ונשאר עד שמשנים אותו." : "פריטים") + "</p>";
     if (m.kind === "business" && !catalog("business").length) h += '<div class="msg bad">' + esc(NO_BIZ_PRODUCTS) + "</div>";
+    h += '<div class="irows">';
     m.rows.forEach((r, i) => {
       const p = D.productsById[r.p];
       const saved = m.kind === "business" && r.p ? (D.priceMap[v.client_id] || {})[r.p] : null;
@@ -1309,7 +1503,7 @@ function renderOrderForm(m) {
         (m.kind === "business" ? '<div class="field"><label for="r-c-' + i + '">₪ ל' + (p && p.unit === "unit" ? "יח׳" : "ק״ג") + '</label><input id="r-c-' + i + '" inputmode="decimal" dir="ltr" placeholder="' + (saved == null ? "אין שמור" : "") + '" value="' + esc(r.c != null && r.c !== "" ? r.c : saved ?? "") + '"></div>' : "") +
         '<button class="rm" data-act="m-rmrow:' + i + '" aria-label="הסרת שורה">×</button></div>';
     });
-    h += '<div><button class="linkbtn" data-act="m-addrow">+ שורה</button></div>';
+    h += '</div><div><button class="linkbtn" data-act="m-addrow">+ שורה</button></div>';
   } else if (m.kind === "business") {
     const o = byId(m.id);
     h += "<p>מחירים שמורים ללקוח עבור הפריטים בהזמנה:</p><div class=\"grid2\">" + items(o).filter((it) => it.product_id).map((it) => { const sp = (D.priceMap[v.client_id] || {})[it.product_id]; return '<div class="field"><label for="pp-' + it.id + '">' + esc(it.name) + " (₪ ל" + unitLbl(it) + ')</label><input id="pp-' + it.id + '" data-pprod="' + it.product_id + '" inputmode="decimal" dir="ltr" value="' + esc(sp ?? "") + '" placeholder="אין שמור"></div>'; }).join("") + "</div>";
@@ -1326,6 +1520,7 @@ function syncForm() {
     Object.assign(v, { client_id: gv("f-client") || null, delivery_date: gv("f-date"), pickup: gv("f-pick") === "1" });
     if (v.caddr && document.getElementById("f-cstreet")) { v.caddr = { city: gv("f-ccity"), street: gv("f-cstreet"), building: gv("f-cbuilding"), entrance: gv("f-centrance"), floor: gv("f-cfloor"), apt: gv("f-capt") }; v.cphone = gv("f-cphone"); v.ccontact = gv("f-ccontact"); }
   }
+  v.notes = gv("f-notes");
   if (!m.id) m.rows.forEach((r, i) => { r.p = gv("r-p-" + i); r.a = gv("r-a-" + i); if (m.kind === "business") r.c = gv("r-c-" + i); });
 }
 function openForm(kind, id) {
@@ -1333,6 +1528,7 @@ function openForm(kind, id) {
   if (id) {
     const o = byId(id);
     values = kind === "private" ? { customer_name: o.customer_name, phone: o.phone, pickup: o.pickup, delivery_date: o.delivery_date, time_window: o.time_window, ...(o.address || {}) } : { client_id: o.client_id, delivery_date: o.delivery_date, pickup: o.pickup };
+    values.notes = o.notes || "";
     if (kind === "business") { const c = client(o.client_id); values.caddr = { ...(c.address || {}) }; values.cphone = c.phone || ""; values.ccontact = c.contact_name || ""; }
   } else {
     if (kind === "business" && !D.clients.length) { toast("אין עדיין לקוחות עסקיים. הוסיפו לקוח בהגדרות."); return; }
@@ -1359,6 +1555,7 @@ async function saveForm() {
   const address = m.kind === "private" && !v.pickup ? { city: v.city, street: v.street, building: v.building, entrance: v.entrance, floor: v.floor, apt: v.apt } : {};
   if (m.id) {
     const p = m.kind === "private" ? { customer_name: v.customer_name, phone: v.phone, pickup: v.pickup, delivery_date: v.delivery_date, time_window: v.time_window, address } : { client_id: v.client_id, delivery_date: v.delivery_date, pickup: v.pickup };
+    p.notes = (v.notes || "").trim() || null;
     const prices = [];
     document.querySelectorAll("[data-pprod]").forEach((el) => { const n = toNum(el.value); if (n != null && n > 0 && (D.priceMap[v.client_id] || {})[el.dataset.pprod] !== n) prices.push({ client_id: v.client_id, product_id: el.dataset.pprod, price: n, updated_by: "admin" }); });
     // the client's address changed: saved on the client (for all his orders)
@@ -1384,7 +1581,7 @@ async function saveForm() {
   const rows = m.rows.filter((r) => r.p);
   if (!rows.length) return err("הוסיפו לפחות מוצר אחד");
   for (const r of rows) { const p = D.productsById[r.p]; const n = toNum(r.a); if (n == null || n <= 0 || (p.unit === "unit" && !Number.isInteger(n))) return err("כמות לא תקינה עבור " + p.name); }
-  const payload = { kind: m.kind, delivery_date: v.delivery_date, pickup: v.pickup, items: rows.map((r) => ({ product_id: r.p, amount: toNum(r.a), ...(m.kind === "business" && toNum(r.c) ? { price: toNum(r.c) } : {}) })) };
+  const payload = { kind: m.kind, delivery_date: v.delivery_date, pickup: v.pickup, notes: (v.notes || "").trim() || null, items: rows.map((r) => ({ product_id: r.p, amount: toNum(r.a), ...(m.kind === "business" && toNum(r.c) ? { price: toNum(r.c) } : {}) })) };
   if (m.kind === "private") Object.assign(payload, { customer_name: v.customer_name, phone: v.phone, time_window: v.time_window || null, address, delivery_fee: v.pickup ? 0 : 30 });
   else payload.client_id = v.client_id;
   ui.modal = null;
@@ -1440,9 +1637,15 @@ async function runCSV() {
 /* ---------- events ---------- */
 function login(u, p) {
   ui.loginUser = u; ui.busy = true; ui.loginErr = ""; render();
-  B.signIn(u, p).then(async (role) => { ui.role = role; ui.screen = "home"; await reload(); })
+  B.signIn(u, p).then(async (role) => { ui.role = role; ui.screen = "home"; await reload(); startScreen(); })
     .catch((e) => { ui.loginErr = e.message; ui.focusId = "lp"; })
     .finally(() => { ui.busy = false; render(); });
+}
+/** A user with one screen only (a driver: משלוחים) goes straight to it. */
+function startScreen() {
+  if (!D || ui.screen !== "home") return;
+  const s = myScreens();
+  if (s.length === 1 && !["prices", "edit", "settings", "users"].some(can)) ui.screen = s[0];
 }
 function logout() { B.signOut(); ui.role = null; ui.screen = "login"; ui.selectMode = false; ui.selected.clear(); ui.loaded = false; D = null; render(); }
 
@@ -1457,7 +1660,7 @@ document.addEventListener("click", (e) => {
   if (ui.busy && !a.startsWith("m-close")) return;
   switch (a) {
     case "logout": logout(); break;
-    case "go": ui.screen = b; if (b === "home") ui.selectMode = false; if (b === "log") ui.log = null; window.scrollTo(0, 0); render(); break;
+    case "go": if (b === "users") ui.users = null; ui.screen = b; if (b === "home") ui.selectMode = false; if (b === "log") ui.log = null; window.scrollTo(0, 0); render(); break;
     case "day": { const key = rest.slice(b.length + 1); ui.dayOpen[b + ":" + key] = !dayIsOpen(b, key); render(); break; }
     case "hist-toggle": { const st = histState(b); st.open = !st.open; render(); if (st.open && !st.orders) loadHistory(b); break; }
     case "hist-load": { const st = histState(b); st.from = gv("hf-" + b) || st.from; st.to = gv("ht-" + b) || st.to; loadHistory(b); break; }
@@ -1466,6 +1669,8 @@ document.addEventListener("click", (e) => {
     case "ok": confirmItem(b, c); break;
     case "pack": tryPack(b); break;
     case "edit": if (ui.editing.has(b)) ui.editing.delete(b); else { ui.editing.add(b); ui.open.add(b); } render(); break;
+    case "oos": act(() => B.rpc("set_out_of_stock", { p_item: c, p_out: true }), { noteFor: b }); break;
+    case "instock": act(() => B.rpc("set_out_of_stock", { p_item: c, p_out: false }), { noteFor: b }); break;
     case "rm": { const o = byId(b), it = o.order_items.find((x) => x.id === c); openConfirm({ title: "להסיר את " + it.name + "?", body: "הפריט יוסר מהזמנה " + o.number + ".", ok: "הסרה", danger: true, run: () => act(() => B.rpc("remove_item", { p_item: c }), { noteFor: b }) }); break; }
     case "add": addItem(b); break;
     case "pickup": { const o = byId(b); act(() => B.rpc("set_pickup", { p_order: b, p_pickup: !o.pickup }), { okToast: !o.pickup ? "סומן כאיסוף עצמי. ההזמנה הוצאה ממסלול המשלוח" : "ההזמנה חזרה למשלוח", noteFor: b }); break; }
@@ -1502,10 +1707,17 @@ document.addEventListener("click", (e) => {
       else openConfirm({ title: "למחוק " + sel.length + " הזמנות?", body, ok: "מחיקה", danger: true, run });
       break;
     }
+    case "user-new": openUserForm(null); break;
+    case "user-edit": openUserForm(b); break;
+    case "m-user-save": saveUser(false); break;
+    case "m-user-del": openConfirm({ title: "למחוק את המשתמש " + (ui.modal.v.display_name || ui.modal.v.username) + "?", body: "הוא לא יוכל להיכנס יותר. אפשר גם רק להשבית אותו.", ok: "מחיקה", danger: true,
+      run: ((keep) => () => { ui.modal = keep; return saveUser(true); })(ui.modal) }); break;
     case "bulkedit": ui.modal = { type: "bulkedit", ids: [...ui.selected], wide: true }; render(); break;
     case "m-bulkedit": saveBulkEdit(); break;
     case "docpdf": openDocPdf(b); break;
     case "doc-share": shareDoc(); break;
+    case "doc-zoom": { const m = ui.modal; if (!m) break; const steps = [1, 1.5, 2, 3], k = steps.indexOf(m.zoom || 1);
+      m.zoom = steps[Math.max(0, Math.min(steps.length - 1, k + (b === "in" ? 1 : -1)))]; render(); break; }
     case "prod-box": ui.modal = { type: "box", id: b }; render(); break;
     case "m-box": case "m-box-clear": {
       const m = ui.modal, clear = a === "m-box-clear";
@@ -1521,6 +1733,7 @@ document.addEventListener("click", (e) => {
     case "dday": ui.deliverDay = b; render(); break;
     case "route-opt": routeCall(b, { action: "optimize" }, "המסלול סודר"); break;
     case "route-pdf": window.print(); break;
+    case "dlist": exportDlist(rest); break;
     case "pday": ui.prepDay = b; render(); break;
     case "prep-split": act(() => B.setSetting("prep_split", b === "1"), { okToast: "נשמר" }); break;
     case "dlv": openDelivery(b); break;
@@ -1640,6 +1853,8 @@ document.addEventListener("change", (e) => {
   const el = e.target;
   if (el.dataset.addp) { (ui.adding[el.dataset.addp] ||= {}).p = el.value; render(); }
   if (el.dataset.row != null && ui.modal?.type === "form") { syncForm(); render(); }
+  // a new tag: its default permissions (only those this admin may give)
+  if (el.dataset.utag && ui.modal?.type === "user") { syncUserForm(); const ok = allowedPerms(me()); ui.modal.v.perms = defaultPerms(ui.modal.v.tag).filter((k) => ok.includes(k)); render(); }
   if (el.id === "f-client" && ui.modal && !ui.modal.id) { syncForm(); render(); }
   if (el.id === "d-photo" && ui.modal?.type === "deliver" && el.files && el.files[0]) {
     const m = ui.modal; m.receiver = gv("d-recv");
@@ -1669,7 +1884,7 @@ document.addEventListener("visibilitychange", async () => { if (!document.hidden
 
 (async () => {
   const role = await B.restore();
-  if (role) { ui.role = role; ui.screen = "home"; await reload(); }
+  if (role) { ui.role = role; ui.screen = "home"; await reload(); startScreen(); }
   else ui.screen = "login";
   render();
 })();

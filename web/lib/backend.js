@@ -12,6 +12,13 @@ const store = {
   clear() { try { localStorage.removeItem(STORE_KEY); } catch { /* ignore */ } },
 };
 
+import { usernameEmail } from "./users.js";
+
+/** The signed-in user's id (the token's "sub"). */
+export function userIdFromToken(token) {
+  try { return JSON.parse(decodeURIComponent(escape(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))))).sub || null; } catch { return null; }
+}
+
 export function roleFromToken(token) {
   try {
     const payload = JSON.parse(decodeURIComponent(escape(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")))));
@@ -29,8 +36,9 @@ export class SupabaseBackend {
 
   async signIn(username, password) {
     const u = String(username || "").trim().toLowerCase();
-    const email = u.includes("@") ? u : this.logins[u];
-    if (!email) throw new Error("שם משתמש או סיסמה שגויים");
+    if (!u) throw new Error("שם משתמש או סיסמה שגויים");
+    // the two first logins have fixed addresses; users added in the app use usernameEmail() (web/lib/users.js)
+    const email = u.includes("@") ? u : (this.logins && this.logins[u]) || usernameEmail(u);
     const res = await fetch(this.url + "/auth/v1/token?grant_type=password", {
       method: "POST", headers: { apikey: this.key, "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
@@ -82,7 +90,8 @@ export class SupabaseBackend {
   async loadAll(sinceDate) {
     const admin = this.role === "admin";
     const q = (t, s) => this._req("/rest/v1/" + t + s);
-    const [orders, products, clients, holidays, settings, prices, review, memory, deliveries, requests] = await Promise.all([
+    const uid = this.session ? userIdFromToken(this.session.access_token) : null;
+    const [orders, products, clients, holidays, settings, prices, review, memory, deliveries, requests, me] = await Promise.all([
       q("orders", "?select=*,order_items(*)&or=(delivery_date.gte." + sinceDate + ",status.eq.new)&order=delivery_date,number"),
       q("products", "?select=*&order=name"),
       this._all("/rest/v1/clients?select=*&order=business_name"),
@@ -93,8 +102,10 @@ export class SupabaseBackend {
       admin ? q("assistant_memory", "?select=id,fact,client_id,taught_by,created_at,clients(business_name)&deleted_at=is.null&order=created_at") : Promise.resolve([]),
       q("deliveries", "?select=*&delivered_at=gte." + sinceDate),
       admin ? q("app_requests", "?select=*&order=created_at.desc&limit=60") : Promise.resolve([]),
+      // this user's tag and permissions (migration 0029); none yet → the app uses the role's defaults
+      uid ? q("staff_users", "?select=*&id=eq." + uid).then((r) => r[0] || null).catch(() => null) : Promise.resolve(null),
     ]);
-    return { orders, products, clients, holidays, settings, prices, review, memory, deliveries, requests };
+    return { orders, products, clients, holidays, settings, prices, review, memory, deliveries, requests, me };
   }
 
   /** Reads every row of a list, 1000 at a time (the server returns at most 1000 per request). */
@@ -138,6 +149,9 @@ export class SupabaseBackend {
     const d = await this._req("/storage/v1/object/sign/deliveries/" + path, { method: "POST", body: { expiresIn: 3600 } });
     return this.url + "/storage/v1" + d.signedURL;
   }
+
+  /** Users and permissions (users Edge Function): {action: "list" | "create" | "update" | "delete", ...}. */
+  users(body) { return this._fn("users", body, "ניהול המשתמשים נכשל"); }
 
   /** Calls the route Edge Function: {action: "optimize" | "reorder" | "progress", day, order?}. */
   route(body) { return this._fn("route", body, "חישוב המסלול נכשל"); }
