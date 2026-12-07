@@ -7,12 +7,12 @@
 //   POST with x-internal-key (from the database) → answers the oldest waiting message of that person, in the request
 //          itself, then queues the next one (migration 0016). One person's messages are answered one at a time, in
 //          order; a message with several orders is split into one row per order, the orders are worked on side by side,
-//          and one summary is sent ("בוצע ✅" + the critical questions, one at a time; migration 0020). Background work after the
+//          and one summary is sent ("בוצע" + the critical questions, one at a time; migration 0020). Background work after the
 //          reply to Meta was cut off after about a minute (23/11/2026); a request of its own may run up to 150 s.
 // Secrets: WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN, ANTHROPIC_API_KEY,
 // optional GITHUB_TOKEN (app change requests become issues in omere295/bastapack), ASSISTANT_MODEL, WHATSAPP_API_VERSION.
 
-import { batchSummary, handleBatchPart, handleMessage, maybeSeveralOrders, normalizePhone, receive, splitOrders } from "../_shared/assistant.js";
+import { batchSummary, handleBatchPart, handleMessage, maybeSeveralOrders, noEmoji, normalizePhone, receive, splitOrders } from "../_shared/assistant.js";
 
 const env = (k: string) => Deno.env.get(k) || "";
 const SB_URL = env("SUPABASE_URL"), SB_KEY = env("SUPABASE_SERVICE_ROLE_KEY");
@@ -205,7 +205,7 @@ async function intake(payload: any) {
 const rpc = (name: string, args: unknown) => db("/rest/v1/rpc/" + name, { method: "POST", body: JSON.stringify(args) });
 
 /** Works on the orders of one multi-order message side by side (4 at a time; no chat history, so they cannot get
- *  mixed up), stores each outcome, and when all are done sends one message: "בוצע ✅" + a line per order + the first
+ *  mixed up), stores each outcome, and when all are done sends one message: "בוצע" + a line per order + the first
  *  critical question. Orders not reached within ~80 s are left for the next request. */
 async function runBatch(phone: string, base: string) {
   const started = Date.now();
@@ -230,7 +230,7 @@ async function runBatch(phone: string, base: string) {
   if (!claimed.length) return "batch done";
   const questions = all.filter((p: any) => p.result !== "done");
   if (questions.length) await db("/rest/v1/wa_messages?id=" + eq(questions[0].id), { method: "PATCH", body: JSON.stringify({ asked_at: new Date().toISOString() }) });
-  const text = batchSummary(all);
+  const text = noEmoji(batchSummary(all));
   await send(phone, text);
   await store.saveOutgoing(phone, text, all.flatMap((p: any) => p.actions || []));
   return "batch " + all.length;

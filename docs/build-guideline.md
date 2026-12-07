@@ -110,6 +110,12 @@ New → Packed → Fired (Business only). Deleted orders go to "נמחקו לא�
 - The drive into each stop (time and km) is shown between the stops. After each delivery the drive from that stop to every stop still left, and the totals at the top, are recalculated (same order).
 - Export as an A4 PDF in Hebrew, with Waze / Google Maps links or QR codes per stop.
 
+## הכנה (preparation, added 07/12/2026)
+
+- One screen for the morning at the shop: for the chosen day (today first), each product and how much the orders ask for (kg, or units; weighed products ordered in pieces show the pieces).
+- As orders are marked PACKED it shows the weight/units actually packed, and the difference against what those packed orders asked for, per product and in total, also in %. Differences of 10% or more stand out.
+- Private and business apart, or everything together (a setting). The same product name in both sections becomes one row.
+
 ## WhatsApp assistant
 
 - Runs on its own dedicated number and answers allowed numbers only.

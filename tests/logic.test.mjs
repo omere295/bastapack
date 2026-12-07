@@ -105,3 +105,43 @@ test("business handling fee: per kg of weighed items, final weight once packed",
   assert.equal(t.total, 215 + 300 + 6.21);
   assert.deepEqual(t.fee, { kg: 3.65, price: 1.7, amount: 6.21 });
 });
+
+import { prepSummary } from "../web/lib/prep.js";
+
+const it = (name, unit, o) => ({ name, unit, product_id: "p-" + name, ordered_kg: null, ordered_count: null, final_amount: null, confirmed: false, removed_at: null, ...o });
+const prepOrders = [
+  { kind: "private", status: "packed", order_items: [it("פילה לברק", "kg", { ordered_kg: 2, final_amount: 2.1, confirmed: true }), it("גיוזה", "unit", { ordered_count: 2, final_amount: 2, confirmed: true })] },
+  { kind: "private", status: "new", order_items: [it("פילה לברק", "kg", { ordered_kg: 3 })] },
+  { kind: "business", status: "fired", order_items: [
+    it("פילה לברק", "kg", { ordered_kg: 5, final_amount: 4.5, confirmed: true }),
+    it("פילה סלמון", "kg", { ordered_count: 2, final_amount: 3.2, confirmed: true }),               // ordered in pieces
+    it("סשימי טונה", "kg", { ordered_kg: 1, final_amount: 1, confirmed: true, removed_at: "2026-12-07T08:00:00Z" }), // removed
+    it("משלוח", "unit", { product_id: "fee", ordered_count: 1, final_amount: 1, confirmed: true }),   // fee line
+  ] },
+];
+
+test("prep: separated by private and business, the difference only for packed orders, in kg and %", () => {
+  const s = prepSummary(prepOrders, { split: true, skipProducts: new Set(["fee"]) });
+  assert.equal(s.orders, 3); assert.equal(s.packed, 2);
+  assert.deepEqual(s.groups.map((g) => g.kind), ["private", "business"]);
+  const lavrak = s.groups[0].rows.find((r) => r.name === "פילה לברק");
+  assert.equal(lavrak.planned, 5, "all private orders: 2 + 3 kg");
+  assert.equal(lavrak.packedPlanned, 2); assert.equal(lavrak.packed, 2.1);
+  assert.equal(lavrak.diff, 0.1); assert.equal(lavrak.pct, 5);
+  const biz = s.groups[1];
+  assert.equal(biz.rows.some((r) => r.name === "סשימי טונה" || r.name === "משלוח"), false, "removed items and fee lines are left out");
+  const salmon = biz.rows.find((r) => r.name === "פילה סלמון");
+  assert.equal(salmon.pieces, 2); assert.equal(salmon.planned, 0); assert.equal(salmon.weighed, 3.2); assert.equal(salmon.pct, null);
+  assert.deepEqual([biz.totals.planned, biz.totals.packed, biz.totals.diff, biz.totals.pct, biz.totals.weighed], [5, 4.5, -0.5, -10, 7.7]);
+});
+
+test("prep: together, the same product from both sections is one row", () => {
+  const s = prepSummary(prepOrders, { split: false, skipProducts: new Set(["fee"]) });
+  assert.equal(s.groups.length, 1);
+  const lavrak = s.groups[0].rows.find((r) => r.name === "פילה לברק");
+  assert.deepEqual([lavrak.planned, lavrak.packedPlanned, lavrak.packed, lavrak.diff], [10, 7, 6.6, -0.4]);
+  assert.equal(lavrak.pct, -5.7);
+  const gyoza = s.groups[0].rows.find((r) => r.unit === "unit");
+  assert.deepEqual([gyoza.planned, gyoza.packed, gyoza.diff], [2, 2, 0]);
+  assert.equal(prepSummary([{ kind: "private", status: "new", order_items: [it("x", "kg", { ordered_kg: 1 })] }]).groups[0].rows[0].diff, null, "nothing packed yet: no difference");
+});

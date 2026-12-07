@@ -25,6 +25,6 @@ Deno.serve(async (req) => {
   };
   console.log("wa-setup", JSON.stringify(out));
   const ok = out.subscribe.status === 200 && out.subscribe.body?.success;
-  return new Response((ok ? "✅ חובר. שלחו הודעה לאמילי עכשיו.\n\n" : "❌ לא הצליח. שלחו צילום מסך של הדף הזה.\n\n") + JSON.stringify(out, null, 2),
+  return new Response((ok ? "חובר. שלחו הודעה לאמילי עכשיו.\n\n" : "לא הצליח. שלחו צילום מסך של הדף הזה.\n\n") + JSON.stringify(out, null, 2),
     { headers: { "content-type": "text/plain; charset=utf-8" } });
 });

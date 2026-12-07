@@ -10,6 +10,7 @@ import { orderedAmount, privateUnitPrice, privateItemDiff, privateOrderDiff, bus
 import { buildCsv } from "./lib/csv.js";
 import { metres, firstRouteDay, routeLocked, deliveryBlock, routeLegs } from "./lib/route.js";
 import { imagesToPdf, sha256Hex, canonicalJson } from "./lib/pdf.js";
+import { prepSummary } from "./lib/prep.js";
 
 const DEMO = new URLSearchParams(location.search).has("demo");
 const B = DEMO ? new DemoBackend() : new SupabaseBackend({ url: SUPABASE_URL, key: SUPABASE_PUBLISHABLE_KEY, logins: LOGINS });
@@ -235,7 +236,7 @@ function renderLogin() {
     "</form></div></main>";
 }
 
-const TITLES = { home: "", private: "פרטי", business: "עסקי", deliver: "משלוחים", diffs: "הפרשי מחיר", trash: "נמחקו לאחרונה", log: "יומן פעולות", settings: "הגדרות", review: "לבדיקה" };
+const TITLES = { prep: "הכנה", home: "", private: "פרטי", business: "עסקי", deliver: "משלוחים", diffs: "הפרשי מחיר", trash: "נמחקו לאחרונה", log: "יומן פעולות", settings: "הגדרות", review: "לבדיקה" };
 function renderHeader() {
   return '<header class="top"><div class="wrap">' +
     '<button class="brand" data-act="go:home" aria-label="בסטה דגים · מסך הבית"><img src="logo-white.png" alt="בסטה דגים"></button>' +
@@ -250,6 +251,7 @@ function renderScreen() {
     case "home": return renderHome();
     case "private": case "business": return renderSection(ui.screen);
     case "deliver": return renderDeliver();
+    case "prep": return renderPrep();
     case "diffs": return isAdmin() ? renderDiffs() : "";
     case "trash": return isAdmin() ? renderTrash() : "";
     case "log": return isAdmin() ? renderLog() : "";
@@ -268,7 +270,8 @@ function renderHome() {
   let h = '<div class="home"><div class="bigs">' +
     '<button class="big private" data-act="go:private"><span class="en">PRIVATE</span><span class="t">פרטי</span><span class="s num">' + esc(homeCount("private")) + "</span></button>" +
     '<button class="big business" data-act="go:business"><span class="en">BUSINESS</span><span class="t">עסקי</span><span class="s num">' + esc(homeCount("business")) + "</span></button>" +
-    '</div><div class="tiles"><button class="tile" data-act="go:deliver"><b>משלוחים</b><span>עצירות לפי יום משלוח</span></button>';
+    '</div><div class="tiles"><button class="tile" data-act="go:deliver"><b>משלוחים</b><span>עצירות לפי יום משלוח</span></button>' +
+    '<button class="tile" data-act="go:prep"><b>הכנה</b><span>כמה מכל מוצר יוצא, ומה נארז בפועל</span></button>';
   if (isAdmin()) {
     const diffs = live().filter((o) => o.kind === "private" && isPacked(o) && orderDiff(o) !== 0).length;
     const rv = (D.review || []).length;
@@ -470,6 +473,45 @@ function renderBulk() {
     '<button class="btn small danger" data-act="bulkdel" ' + (sel.length ? "" : "disabled") + ">מחיקה</button></div></div>";
 }
 
+/* ---------- הכנה: what goes out on a day, and what was really packed (web/lib/prep.js) ---------- */
+function prepDays() {
+  const t = TODAY();
+  const days = [...new Set(live().filter((o) => o.delivery_date >= t).map((o) => o.delivery_date))].sort().slice(0, 6);
+  return days.length && days[0] === t ? days : [t, ...days].slice(0, 6);
+}
+const qtyText = (n, unit) => (unit === "kg" ? fmt(n, 2) + " ק״ג" : fmt(n) + " יח׳");
+// the unit is written once, in the "להכנה" column; the other columns are plain numbers in the same unit
+const numText = (n, unit) => fmt(n, unit === "kg" ? 2 : 0);
+const signed = (n, unit) => '<span dir="ltr">' + (n > 0 ? "+" : n < 0 ? "−" : "") + numText(Math.abs(n), unit) + "</span>";
+const pctText = (p) => (p == null ? "—" : '<span dir="ltr" class="' + (Math.abs(p) >= 10 ? "warnnum" : "") + '">' + (p > 0 ? "+" : p < 0 ? "−" : "") + fmt(Math.abs(p), 1) + "%</span>");
+function renderPrep() {
+  const days = prepDays();
+  const day = ui.prepDay && days.includes(ui.prepDay) ? ui.prepDay : days[0];
+  const split = setting("prep_split", true) !== false;
+  const orders = live().filter((o) => o.delivery_date === day);
+  const skip = new Set(D.products.filter((p) => p.sku === FEE_SKU).map((p) => p.id));
+  const s = prepSummary(orders, { split, skipProducts: skip });
+  let h = '<div class="toolbar no-print"><div class="seg" role="group" aria-label="יום">' + days.map((d) => '<button class="num" data-act="pday:' + d + '" aria-pressed="' + (d === day) + '">' + esc(dayLabel(d)) + "</button>").join("") + "</div>" +
+    '<span class="grow"></span><button class="btn small" data-act="route-pdf">הדפסה</button></div>';
+  h += '<div class="panel prep-head"><h2 class="num">הכנה · ' + esc(dayLabel(day)) + " · " + s.orders + " הזמנות · ארוזות " + s.packed + " מתוך " + s.orders + "</h2>" +
+    (!s.orders ? '<div class="empty">אין הזמנות ליום הזה</div>'
+      : s.packed === s.orders ? '<div class="msg good">כל ההזמנות ארוזות. ההפרש הוא על כל היום.</div>'
+      : '<div class="msg info">ההפרש מחושב רק על ההזמנות שכבר נארזו (' + s.packed + " מתוך " + s.orders + "). הוא מתעדכן עם כל הזמנה שנארזת.</div>") + "</div>";
+  const kindName = { private: "פרטי", business: "עסקי", all: "פרטי ועסקי ביחד" };
+  for (const g of s.groups) {
+    h += '<div class="panel prep"><h3>' + esc(kindName[g.kind]) + '</h3><div class="tscroll"><table class="t"><thead><tr><th>מוצר</th><th>להכנה</th><th>נארז בפועל</th><th>הפרש</th><th>%</th></tr></thead><tbody>' +
+      g.rows.map((r) => {
+        const plan = (r.planned ? qtyText(r.planned, r.unit) : "") + (r.pieces ? (r.planned ? " + " : "") + fmt(r.pieces) + " יח׳ לשקילה" : "");
+        const done = r.packedOrders ? (r.pieces ? qtyText(r.weighed, "kg") : numText(r.unit === "kg" ? r.weighed : r.packed, r.unit)) + (r.packedOrders < r.orders ? ' <span class="muted">(' + r.packedOrders + " מתוך " + r.orders + ")</span>" : "") : "—";
+        return "<tr><td>" + esc(r.name) + '</td><td class="num">' + plan + '</td><td class="num">' + done + '</td><td class="num">' + (r.diff == null ? "—" : signed(r.diff, r.unit)) + '</td><td class="num">' + pctText(r.pct) + "</td></tr>";
+      }).join("") +
+      (g.totals.planned || g.totals.weighed ? '<tr class="total"><td><b>סה״כ משקל</b></td><td class="num"><b>' + qtyText(g.totals.planned, "kg") + '</b></td><td class="num"><b>' + (g.totals.packedOrders ? numText(g.totals.weighed, "kg") : "—") +
+        '</b></td><td class="num"><b>' + (g.totals.diff == null ? "—" : signed(g.totals.diff, "kg")) + '</b></td><td class="num"><b>' + pctText(g.totals.pct) + "</b></td></tr>" : "") +
+      "</tbody></table></div></div>";
+  }
+  return h;
+}
+
 /* ---------- deliveries ---------- */
 // The hour in Israel. The demo (and its tests) can pin it with ?hour=.
 const HOUR_PIN = DEMO ? Number(new URLSearchParams(location.search).get("hour")) : NaN;
@@ -583,7 +625,7 @@ function renderDeliver() {
     '<h2 class="num">' + esc(dayLabel(day)) + " · " + head + "</h2>" +
     '<div class="rowform no-print">' +
     (canOrder ? '<button class="btn small sea" data-act="route-opt:' + day + '" ' + (ui.routeBusy ? "disabled" : "") + ">" + (ui.routeBusy ? "מחשב מסלול…" : r ? "סידור מסלול מחדש" : "סידור מסלול אוטומטי") + "</button>" : "") +
-    (toLoad.length ? '<button class="btn small sea" data-act="pickall:' + day + '">🚚 כל הארוזות נאספו (' + toLoad.length + ")</button>" : "") +
+    (toLoad.length ? '<button class="btn small sea" data-act="pickall:' + day + '">כל הארוזות נאספו (' + toLoad.length + ")</button>" : "") +
     '<button class="btn small" data-act="route-pdf" ' + (stops.length ? "" : "disabled") + ">ייצוא PDF</button>" +
     maps.map((u, k) => '<a class="btn small" href="' + esc(u) + '" target="_blank" rel="noopener">' + (maps.length > 1 ? "מפה " + (k + 1) + "/" + maps.length : "פתיחה במפות Google") + "</a>").join("") + "</div>" +
     (maps.length > 1 ? '<p class="stamp no-print">Google Maps מקבל עד ' + MAP_STOPS + " עצירות בכל פעם, לכן המסלול מחולק ל-" + maps.length + " חלקים. כל חלק מתחיל איפה שהקודם נגמר.</p>" : "") +
@@ -609,12 +651,12 @@ function renderDeliver() {
       '<div class="imeta">' + esc(fullAddr(dAddr(o))) + (oneTime(o) ? ' <span class="chip warn">כתובת לפעם הזו</span>' : "") + (unfound.has(o.id) ? ' <span class="chip warn">כתובת לא נמצאה</span>' : "") + "</div>" +
       (!dl && o.picked_up_at ? '<div class="imeta">' + onWayChip(o) + (o.eta_at ? ' <span class="chip num eta">הגעה משוערת ' + hhmm(o.eta_at) + "</span>" : "") +
         (isAdmin() && o.eta_notified_at ? ' <span class="chip ok num">נשלחה ללקוח הודעה ' + hhmm(o.eta_notified_at) + "</span>" : "") +
-        ' <button class="linkbtn no-print" data-act="unpick:' + o.id + '">ביטול "נאסף"</button></div>' : "") +
+        ' <button class="linkbtn no-print" data-act="unpick:' + o.id + '">ביטול איסוף</button></div>' : "") +
       '<div class="imeta num">' + esc(phone || "") + " · " + items(o).length + " פריטים" + (o.time_window ? " · " + esc(o.time_window) : "") + (notes ? " · " + notes + " הערות" : "") + "</div>" +
       '<div class="print-only imeta">ניווט: ' + esc(nav) + "</div></div>" +
       '<div class="stopact no-print">' +
       (dl ? '<span class="chip ok num">נמסר ' + hhmm(dl.delivered_at) + "</span>" + (isAdmin() ? '<button class="btn small" data-act="proof:' + o.id + '">פרטי מסירה</button>' : "")
-        : (isPacked(o) ? (isToday && !o.picked_up_at ? '<button class="btn small" data-act="pick:' + o.id + '">🚚 נאסף</button>' : "") + '<button class="btn small sea" data-act="dlv:' + o.id + '">נמסר ✓</button>' : '<span class="chip warn">לא ארוזה</span>')) +
+        : (isPacked(o) ? (isToday && !o.picked_up_at ? '<button class="btn small" data-act="pick:' + o.id + '">נאסף</button>' : "") + '<button class="btn small sea" data-act="dlv:' + o.id + '">נמסר ✓</button>' : '<span class="chip warn">לא ארוזה</span>')) +
       (dl ? "" : '<a class="btn small" href="' + esc(nav) + '" target="_blank" rel="noopener">Waze</a>') +
       (dl || !telOf(phone) ? "" : '<a class="btn small icon" href="tel:' + esc(telOf(phone)) + '" aria-label="חיוג ל' + esc(oName(o)) + '" title="חיוג">' + PHONE_ICON + "</a>") +
       (isAdmin() && !dl ? '<button class="btn small" data-act="dedit:' + o.id + '">שינוי</button>' : "") +
@@ -1010,12 +1052,15 @@ function renderSettings() {
   h += '<div class="panel"><h2>מורנינג</h2><p>לקוחות עסקיים ומוצרים עסקיים מגיעים ממורנינג. הסנכרון מוסיף חדשים ומעדכן קיימים. שמות העסקים שערכתם כאן נשמרים.</p>' +
     '<div class="rowform"><button class="btn small sea" data-act="morning-sync">סנכרון לקוחות ממורנינג</button><button class="btn small sea" data-act="morning-items">סנכרון מוצרים ממורנינג</button><button class="btn small" data-act="morning-test">בדיקת חיבור</button></div>' +
     '<p class="muted">הסנכרון רץ גם לבד: מוצרים כל שעה (05:00–20:00), לקוחות פעמיים ביום.' + syncStamp("morning_items_synced", "מוצרים") + syncStamp("morning_clients_synced", "לקוחות") + "</p></div>";
+  const prepSplit = setting("prep_split", true) !== false;
+  h += '<div class="panel" id="prep-set"><h2>הכנה</h2><p>במסך ההכנה: כמויות לכל מוצר, מופרד לפרטי ועסקי או הכול ביחד. מוצר עם אותו שם בשני החלקים מתאחד לשורה אחת.</p>' +
+    '<div class="seg" role="group" aria-label="תצוגת הכנה"><button data-act="prep-split:1" aria-pressed="' + prepSplit + '">פרטי ועסקי בנפרד</button><button data-act="prep-split:0" aria-pressed="' + !prepSplit + '">הכול ביחד</button></div></div>';
   // "your order is on the way" WhatsApp message to private customers (migration 0026)
   const tpl = setting("eta_template", null), etaOn = setting("eta_notify", false) === true;
   const tplState = !tpl ? "עוד לא נשלח לאישור של Meta" : tpl.status === "APPROVED" ? "✓ מאושר על ידי Meta" : tpl.status === "REJECTED" ? "נדחה על ידי Meta" + (tpl.reason ? " (" + tpl.reason + ")" : "") : "ממתין לאישור של Meta (" + tpl.status + ")";
   h += '<div class="panel" id="eta-msg"><h2>הודעת "ההזמנה בדרך" ללקוחות פרטיים ' + (etaOn ? '<span class="chip ok">פועלת</span>' : '<span class="chip">כבויה</span>') + "</h2>" +
     "<p>כשהנהג בדרך והזמנה של לקוח פרטי נמצאת 3 שעות או פחות ממנו (לפי המסירה האחרונה, תנועה בזמן אמת ו-3.5 דק׳ לכל עצירה), הלקוח מקבל הודעת WhatsApp אחת.</p>" +
-    '<p class="muted">"' + esc((tpl && tpl.text) || "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות 🐟") + '" · ' + esc(tplState) + "</p>" +
+    '<p class="muted">"' + esc((tpl && tpl.text) || "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות.") + '" · ' + esc(tplState) + "</p>" +
     '<div class="msg info">עד ש-Meta מאמתת את העסק, המספר של אמילי יכול לשלוח רק למספרי ניסיון. כדאי להפעיל אחרי האימות.</div>' +
     '<div class="rowform"><button class="btn small ' + (etaOn ? "" : "sea") + '" data-act="eta-toggle">' + (etaOn ? "כיבוי" : "הפעלה") + "</button>" +
     '<button class="btn small" data-act="eta-setup">' + (tpl ? "בדיקת אישור מול Meta" : "שליחת הנוסח לאישור Meta") + "</button>" +
@@ -1077,7 +1122,7 @@ function renderModal() {
   const m = ui.modal;
   let h = '<div class="scrim" data-act="scrim"><div class="modal ' + (m.wide ? "wide" : "") + (m.alarm ? " alarm" : "") + '" role="dialog" aria-modal="true" aria-labelledby="m-title">';
   if (m.type === "confirm") {
-    if (m.alarm) h += '<div class="alarm-head" aria-hidden="true">⚠️ אזהרה</div><h3 id="m-title">' + esc(m.title) + "</h3>" + (m.body ? '<p class="alarm-body">' + esc(m.body) + "</p>" : "") +
+    if (m.alarm) h += '<div class="alarm-head" aria-hidden="true">אזהרה</div><h3 id="m-title">' + esc(m.title) + "</h3>" + (m.body ? '<p class="alarm-body">' + esc(m.body) + "</p>" : "") +
       (m.lines ? '<ul class="alarm-list">' + m.lines.map((l) => "<li>" + esc(l) + "</li>").join("") + "</ul>" : "") +
       '<div class="mact alarm-act"><button id="m-ok" class="btn danger big" data-act="m-ok">' + esc(m.ok) + '</button><button class="btn" data-act="m-close">ביטול</button></div>';
     else h += '<h3 id="m-title">' + esc(m.title) + "</h3><p>" + esc(m.body) + '</p><div class="mact"><button id="m-ok" class="btn ' + (m.danger ? "danger" : "primary") + '" data-act="m-ok">' + esc(m.ok) + '</button><button class="btn" data-act="m-close">ביטול</button></div>';
@@ -1364,6 +1409,8 @@ document.addEventListener("click", (e) => {
     case "dday": ui.deliverDay = b; render(); break;
     case "route-opt": routeCall(b, { action: "optimize" }, "המסלול סודר"); break;
     case "route-pdf": window.print(); break;
+    case "pday": ui.prepDay = b; render(); break;
+    case "prep-split": act(() => B.setSetting("prep_split", b === "1"), { okToast: "נשמר" }); break;
     case "dlv": openDelivery(b); break;
     case "pick": act(() => B.rpc("mark_picked_up", { p_orders: [b] }), { okToast: "סומן כנאסף · בדרך" }).then((ok) => ok && refreshEta()); break;
     case "pickall": {

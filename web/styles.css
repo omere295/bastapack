@@ -353,3 +353,16 @@ label.btn.photo { display: inline-flex; cursor: pointer; }
 .dedit:first-of-type { border-top: 0; }
 .dedit .muted { margin: 6px 0 0; }
 .chip.eta { background: color-mix(in srgb, var(--sea, #1d6f7a) 14%, transparent); }
+
+/* הכנה */
+.prep h3 { margin: 0 0 8px; }
+.prep tr.total td { border-top: 2px solid var(--ink); }
+.warnnum { color: var(--danger); font-weight: 700; }
+.prep .t { font-size: 14px; }
+.prep .t td.num { white-space: nowrap; }
+.prep .t th, .prep .t td { padding-inline: 6px; }
+@media (max-width: 520px) {
+  .panel.prep { padding-inline: 10px; }
+  .prep .t { font-size: 12px; }
+  .prep .t th, .prep .t td { padding: 7px 3px; }
+}

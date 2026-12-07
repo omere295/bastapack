@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { batchSummary, handleBatchPart, handleMessage, maybeSeveralOrders, normalizePhone, receive, splitOrders, systemPrompt, withActions } from "../supabase/functions/_shared/assistant.js";
+import { batchSummary, handleBatchPart, handleMessage, maybeSeveralOrders, noEmoji, normalizePhone, receive, splitOrders, systemPrompt, withActions } from "../supabase/functions/_shared/assistant.js";
 
 const OWNER = "+972500000001", STAFF = "+972500000002", STRANGER = "+972500000009";
 
@@ -303,8 +303,8 @@ test("the summary says בוצע with a line per order, then only the first quest
     { result: "done", result_text: "B-2 · בון בון · 12 ק״ג מולים" },
     { result: "question", result_text: "הגפן: איזה מוצר?" },
   ]);
-  assert.equal(t, "בוצע ✅ 2 מתוך 4 הזמנות:\n• B-1 · קנטינה · 20 ק״ג פילה דניס\n• B-2 · בון בון · 12 ק״ג מולים\n\n❓ רוית: איזה לקוח?\n(אחרי זו יש עוד 1 שאלה)");
-  assert.equal(batchSummary([{ result: "done", result_text: "B-1 · x" }]), "בוצע ✅ הזמנה אחת:\n• B-1 · x");
+  assert.equal(t, "בוצע 2 מתוך 4 הזמנות:\n• B-1 · קנטינה · 20 ק״ג פילה דניס\n• B-2 · בון בון · 12 ק״ג מולים\n\nשאלה: רוית: איזה לקוח?\n(אחרי זו יש עוד 1 שאלה)");
+  assert.equal(batchSummary([{ result: "done", result_text: "B-1 · x" }]), "בוצע הזמנה אחת:\n• B-1 · x");
 });
 
 test("answering a question opens its order and asks the next question", async () => {
@@ -316,7 +316,7 @@ test("answering a question opens its order and asks the next question", async ()
   w.store.nextQuestion = async () => qs[1];
   const r = await handleMessage(w.deps, { id: "m1", phone: OWNER, text: "הראשון" });
   assert.deepEqual(resolved, ["q1"]);
-  assert.equal(r, "בוצע ✅ B-1043 · ברוס\n\n❓ הגפן: איזה מוצר?");
+  assert.equal(r, "בוצע B-1043 · ברוס\n\nשאלה: הגפן: איזה מוצר?");
   assert.match(w.claudeCalls[0].system[0].text, /שאלה פתוחה[\s\S]*רוית: איזה לקוח/);
 });
 
@@ -349,8 +349,14 @@ test("what Emily really did is stored with her reply and shown back to her, so s
   assert.deepEqual(out.actions, ["create_order B-1043"]);
   await handleMessage(w.deps, { id: "m2", phone: OWNER, text: "באמת פתחת?" });
   const history = w.claudeCalls[2].messages.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");
-  assert.match(history, /בוצע ✅ B-1043\n\[בוצע: create_order B-1043\]/);
+  assert.match(history, /בוצע B-1043\n\[בוצע: create_order B-1043\]/);
   assert.match(w.claudeCalls[2].system[0].text, /לא לכתוב "לא הפעלתי כלים"/);
   assert.equal(withActions("שלום", []), "שלום\n[לא בוצעו פעולות]");
+  assert.ok(w.sent.every(([, t]) => !/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(t)), "no emoji leaves Emily, even when the AI writes one");
+  assert.equal(w.sent[0][1], "בוצע B-1043");
   assert.equal(withActions("ישן", null), "ישן", "old replies (before 07/12) get no note");
+});
+
+test("no emoji leaves Emily, but plain text marks stay", () => {
+  assert.equal(noEmoji("בוצע ✅ B-1 ✓ ✕ → ⚠️ 🐟 ❌ ❓"), "בוצע B-1 ✓ ✕ →");
 });

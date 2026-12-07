@@ -296,7 +296,7 @@ export class DemoBackend {
     if (body.action === "progress") return this._progress(body.day);
     if (body.action === "eta") return this._eta();
     this._admin();
-    if (body.action === "eta_setup") { await this.setSetting("eta_template", { name: "order_on_the_way", status: "APPROVED", text: "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות 🐟" }); return { status: "APPROVED" }; }
+    if (body.action === "eta_setup") { await this.setSetting("eta_template", { name: "order_on_the_way", status: "APPROVED", text: "שלום {{1}}, ההזמנה שלך מבסטה דגים יצאה לדרך ותגיע אליך בשלוש השעות הקרובות." }); return { status: "APPROVED" }; }
     if (body.action === "eta_test") { if ((this.db.settings.find((x) => x.key === "eta_template") || {}).value?.status !== "APPROVED") fail("Meta עוד לא אישרה את נוסח ההודעה"); return { sent: true }; }
     const today = todayIL();
     if (body.day < today) fail("המסלול של היום הזה כבר נעול (יום שעבר, או היום אחרי 22:00), ולכן הסדר לא שונה.");

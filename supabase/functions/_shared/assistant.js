@@ -24,6 +24,9 @@
 const DAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
 const YES = /^(yes|y|ok|כן|אישור|מאשר|מאשרת|בטח|יאללה)$/i;
 const NO = /^(no|n|לא|ביטול|בטל|עזוב)$/i;
+/** The owner (07/12/2026): no emoji, ever (colour pictures like ✅ ❌ 🐟). Plain text marks such as ✓ ✕ → stay.
+ *  Removed from everything Emily sends, whatever the AI wrote. */
+export const noEmoji = (t) => String(t ?? "").replace(/\p{Extended_Pictographic}\uFE0F|\p{Emoji_Presentation}|[\uFE0F\u200D\u20E3]/gu, "").replace(/[ \t]{2,}/g, " ").replace(/ +\n/g, "\n").trim();
 const clean = (t) => String(t || "").trim().replace(/[.!?,\s]+$/g, "").replace(/^\s+/, "");
 
 export function systemPrompt(today, catalog = [], memory = [], opts = {}) {
@@ -47,7 +50,8 @@ export function systemPrompt(today, catalog = [], memory = [], opts = {}) {
 - רק כשהבעלים מבקש: set_price לשינוי מחיר, set_price_mode כדי לקבוע שלקוח על מחירים רגילים (regular) או מיוחדים (special), past_prices כדי לראות מה לקוח שילם במורנינג.
 - שאלות: לשאול רק שאלה קריטית, שבלעדיה אי אפשר לפתוח את ההזמנה: לקוח שלא נמצא או שמתאימים לו כמה לקוחות, מוצר שאי אפשר לזהות, אין שום יום. שאלה אחת בכל פעם, קצרה. כל השאר להחליט לבד בהיגיון ולציין בקצרה: כמות בק״ג למוצר שנמכר ביחידות → amount = הערכת מספר יחידות (לפחות 1) ו-note עם מה שביקשו ("ביקשו 1.5 ק״ג"); מוצר במשקל שהוזמן ביחידות → pieces; גודל, טווח משקל או הוראת הכנה → note של הפריט; משלוח אלא אם כתוב איסוף.
 - זיכרון קבוע: כשמלמדים אותך משהו שצריך לזכור תמיד (כלל עבודה, העדפה או פרט קבוע על לקוח), לשמור עם remember ולכתוב "אזכור: …". כשמבקשים לשנות או לשכוח משהו שזכרת, forget לישן ו-remember לחדש אם צריך. מחירים, כינויים וסוג מחירון נשמרים בכלים שלהם ולא בזיכרון. הוראה להזמנה אחת לא לזכור.
-- אחרי יצירה: לענות בקצרה, שורה אחת: "בוצע ✅ B-1050 · לקוח · יום · פריטים" (ומה שהנחת, בסוגריים). אחרי עדכון: אותו דבר עם "עודכן". פונים לשולח בלשון זכר, אלא אם ידוע אחרת.
+- אחרי יצירה: לענות בקצרה, שורה אחת: "בוצע · B-1050 · לקוח · יום · פריטים" (ומה שהנחת, בסוגריים). אחרי עדכון: אותו דבר עם "עודכן". פונים לשולח בלשון זכר, אלא אם ידוע אחרת.
+- *בלי אימוג׳ים בכלל* (בקשה של הבעלים). סימנים פשוטים בצבע הטקסט, כמו ✓ ✕ →, מותרים.
 - פעולות שדורשות אישור (ביטול הזמנה, שינוי מחיר קיים, הוספה/הסרה של מספר מורשה, שינוי באפליקציה): הכלי שומר אותן וממתין. לכתוב בדיוק מה יקרה ולבקש להשיב "כן" לאישור. אל תכתבי שהפעולה בוצעה לפני האישור.
 - הפקה במורנינג (FIRE) ושינוי סיסמאות נעשים באפליקציה בלבד.
 - בקשה לשינוי או תיקון באפליקציה עצמה (מסכים, חישובים, מסמכים, התנהגות): קודם לבדוק אם אפשר לעשות את זה עכשיו בכלים שלך (הזמנות, מחירים, פרטי לקוח, כינויים, זיכרון). אם כן, לעשות. אם לא, לנסח את הבקשה בבירור ולקרוא ל-request_app_change. אחרי "כן" היא נרשמת ברשימת הבקשות באפליקציה, ועומר מכניס אותה עם Claude. לא לכתוב שהשינוי כבר בוצע.
@@ -235,15 +239,15 @@ async function runTool(deps, phone, name, input, ctx = { created: [] }) {
 async function runPending(deps, phone, p) {
   const s = deps.store;
   switch (p.action) {
-    case "cancel_order": await s.rpc("wa_cancel_order", { p_number: p.args.number }); return "✅ הזמנה " + p.args.number + " בוטלה. אפשר לשחזר אותה מסל המחזור באפליקציה.";
-    case "set_price": await s.rpc("wa_set_price", { p_client: p.args.client_id, p_product: p.args.product_id, p_price: p.args.price }); return "✅ המחיר עודכן ל-₪" + p.args.price + ".";
-    case "allowed_add": await s.addAllowed(p.args.phone, p.args.name); return "✅ " + p.args.phone + " נוסף. מעכשיו העוזר יענה לו.";
-    case "allowed_remove": await s.removeAllowed(p.args.phone); return "✅ " + p.args.phone + " הוסר.";
+    case "cancel_order": await s.rpc("wa_cancel_order", { p_number: p.args.number }); return "הזמנה " + p.args.number + " בוטלה. אפשר לשחזר אותה מסל המחזור באפליקציה.";
+    case "set_price": await s.rpc("wa_set_price", { p_client: p.args.client_id, p_product: p.args.product_id, p_price: p.args.price }); return "המחיר עודכן ל-₪" + p.args.price + ".";
+    case "allowed_add": await s.addAllowed(p.args.phone, p.args.name); return p.args.phone + " נוסף. מעכשיו העוזר יענה לו.";
+    case "allowed_remove": await s.removeAllowed(p.args.phone); return p.args.phone + " הוסר.";
     case "app_change": {
       // kept in the app's request list (no GitHub needed); also an issue when GitHub happens to be connected
       await s.saveAppRequest({ title: p.args.title, details: p.args.details, phone });
       if (s.createIssue) { try { await s.createIssue(p.args.title, p.args.details); } catch { /* the list is enough */ } }
-      return "✅ הבקשה נרשמה: *" + p.args.title + "*.\nהיא מחכה ברשימת הבקשות באפליקציה (הגדרות → בקשות לשינוי), והשינוי ייכנס בפעם הבאה שמעדכנים את האפליקציה עם Claude.";
+      return "הבקשה נרשמה: *" + p.args.title + "*.\nהיא מחכה ברשימת הבקשות באפליקציה (הגדרות → בקשות לשינוי), והשינוי ייכנס בפעם הבאה שמעדכנים את האפליקציה עם Claude.";
     }
   }
   return "לא הצלחתי לבצע את הפעולה.";
@@ -297,7 +301,7 @@ const WRITES = new Set(["create_order", "update_order", "cancel_order", "set_pri
 function noteAction(ctx, name, input, out) {
   if (!WRITES.has(name) || !ctx.actions) return;
   const ref = out?.number || input.number || out?.client || input.client_id || "";
-  ctx.actions.push(name + (ref ? " " + ref : "") + (out?.error ? " ✗ " + String(out.error).slice(0, 60) : out?.needs_confirmation ? " (מחכה ל\"כן\")" : ""));
+  ctx.actions.push(name + (ref ? " " + ref : "") + (out?.error ? " (נכשל: " + String(out.error).slice(0, 60) + ")" : out?.needs_confirmation ? " (מחכה ל\"כן\")" : ""));
 }
 /** How a reply looks in the history Emily reads: its text, then what was really done. */
 export const withActions = (body, actions) => (Array.isArray(actions) ? body + "\n[" + (actions.length ? "בוצע: " + actions.join(" · ") : "לא בוצעו פעולות") + "]" : body);
@@ -336,14 +340,14 @@ async function context(s) {
 }
 
 /** How a waiting question is shown: the question, and how many more come after it. */
-export const questionText = (q) => "❓ " + q.question + (q.remaining ? "\n(אחרי זו יש עוד " + q.remaining + (q.remaining === 1 ? " שאלה)" : " שאלות)") : "");
+export const questionText = (q) => "שאלה: " + q.question + (q.remaining ? "\n(אחרי זו יש עוד " + q.remaining + (q.remaining === 1 ? " שאלה)" : " שאלות)") : "");
 
 /** The one message sent after all the orders of a multi-order message were handled:
- *  "בוצע ✅" with a line per opened order, then the first critical question (the others follow one by one). */
+ *  "בוצע:" with a line per opened order, then the first critical question (the others follow one by one). */
 export function batchSummary(parts) {
   const done = parts.filter((p) => p.result === "done"), open = parts.filter((p) => p.result !== "done");
   let t = done.length
-    ? "בוצע ✅ " + (open.length ? done.length + " מתוך " + parts.length + " הזמנות" : done.length === 1 ? "הזמנה אחת" : done.length + " הזמנות") + ":\n" + done.map((p) => "• " + p.result_text).join("\n")
+    ? "בוצע " + (open.length ? done.length + " מתוך " + parts.length + " הזמנות" : done.length === 1 ? "הזמנה אחת" : done.length + " הזמנות") + ":\n" + done.map((p) => "• " + p.result_text).join("\n")
     : "עוד לא נפתחה אף הזמנה.";
   if (open.length) t += "\n\n" + questionText({ question: open[0].result_text, remaining: open.length - 1 });
   return t;
@@ -358,7 +362,7 @@ export async function handleBatchPart(deps, { id, phone, text }) {
   const ctx = { created: [], actions: [] };
   const out = await converse(deps, { id, phone: normalizePhone(phone) }, [{ role: "user", content: text }],
     systemPrompt(deps.today(), catalog, memory, { batch: true }), ctx, deps.batchBudgetMs ?? 60_000);
-  let line = String(out.text || "").replace(/^בוצע\s*✅?\s*/, "").split("\n").filter((l) => l.trim()).join(" · ").slice(0, 300);
+  let line = String(out.text || "").replace(/^(בוצע|עודכן)\s*[·:✅]?\s*/, "").split("\n").filter((l) => l.trim()).join(" · ").slice(0, 300);
   if (ctx.created.length) {
     if (!ctx.created.every((n) => line.includes(n))) line = ctx.created.join(", ") + " · " + line;
     return { status: "done", text: line, actions: ctx.actions };
@@ -373,7 +377,7 @@ export async function handleMessage(deps, { id, phone, text }, { received = fals
   const s = deps.store;
   phone = normalizePhone(phone);
   if (!received && !(await receive(deps, { id, phone, text }))) return null;
-  const reply = async (t, actions) => { await deps.send(phone, t); await s.saveOutgoing(phone, t, actions); return t; };
+  const reply = async (t, actions) => { t = noEmoji(t); await deps.send(phone, t); await s.saveOutgoing(phone, t, actions); return t; };
 
   const pending = await s.getPending(phone);
   if (pending) {
@@ -381,8 +385,8 @@ export async function handleMessage(deps, { id, phone, text }, { received = fals
     if (YES.test(clean(text))) {
       await s.clearPending(phone);
       if (!fresh) return reply("עבר יותר מחצי שעה, אז לא ביצעתי. בקשו שוב ואשאל לאישור מחדש.");
-      try { return reply(await runPending(deps, phone, pending), [pending.summary + " ✓"]); }
-      catch (e) { return reply("❌ לא בוצע: " + (e.message || "שגיאה"), [pending.summary + " ✗"]); }
+      try { return reply(await runPending(deps, phone, pending), [pending.summary + " (בוצע)"]); }
+      catch (e) { return reply("לא בוצע: " + (e.message || "שגיאה"), [pending.summary + " (נכשל)"]); }
     }
     await s.clearPending(phone);
     if (NO.test(clean(text))) return reply("בסדר, לא בוצע.");
