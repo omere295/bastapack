@@ -1,0 +1,14 @@
+{
+  "name": "bastapack",
+  "private": true,
+  "description": "Internal orders app for Basta Dagim: packing, morning invoicing, deliveries and the WhatsApp assistant Emily.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "check": "for f in web/*.js web/lib/*.js; do node --check \"$f\" || exit 1; done",
+    "test": "node --test tests/*.test.mjs",
+    "serve": "cd web && python3 -m http.server 8765",
+    "test:ui": "python3 tests/ui.spec.py http://localhost:8765/"
+  }
+}

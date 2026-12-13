@@ -387,10 +387,10 @@ export class DemoBackend {
     return clone(r);
   }
   /** In the demo the note and the app's PDFs open from the browser's memory. */
-  async noteLink(orderId) { return URL.createObjectURL((await this.deliveryNote(orderId)).blob); }
+  async noteLink(orderId) { return URL.createObjectURL(this._notePdf(orderId)); }
   async docLink(path, blob) { if (!this.role) fail("אין הרשאה"); return URL.createObjectURL(blob); }
   /** A tiny stand-in PDF for the delivery note (the real one comes from morning). */
-  async deliveryNote(orderId) {
+  _notePdf(orderId) {
     const o = this.db.orders.find((x) => x.id === orderId);
     if (!o || !o.morning_doc_id) fail("להזמנה אין תעודת משלוח במורנינג");
     const text = "Delivery note " + o.morning_doc_number + " (demo)";
@@ -403,7 +403,7 @@ export class DemoBackend {
     const xref = pdf.length;
     pdf += "xref\n0 " + (objs.length + 1) + "\n0000000000 65535 f \n" + offs.map((n) => String(n).padStart(10, "0") + " 00000 n \n").join("") +
       "trailer\n<< /Size " + (objs.length + 1) + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF";
-    return { blob: new Blob([pdf], { type: "application/pdf" }), url: "https://example.com/demo-delivery-note-" + o.morning_doc_number + ".pdf" };
+    return new Blob([pdf], { type: "application/pdf" });
   }
   async morning(body) {
     this._admin();

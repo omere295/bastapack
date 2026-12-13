@@ -4,7 +4,6 @@
 //   {action: "sync_items"}           → copies morning's item list (פריטים) into the app as the business product catalog
 //   {action: "fire", order_id}       → creates a delivery note (תעודת משלוח, type 200) for a packed Business order;
 //                                      morning emails it to the client's emails in morning
-//   {action: "doc_pdf", order_id}    → the order's delivery note as a PDF file (staff and admin), to open, download or share
 //   {action: "price_history", client_id} → the last price the client paid for each business product (past year's documents)
 // The two sync actions also run on a schedule (pg_cron, migration 0014). Those calls, and Emily's price_history calls,
 // carry x-cron-key, checked in the database.
@@ -203,33 +202,13 @@ async function fire(orderId: string) {
   }
 }
 
-/** The order's delivery note as a PDF (fresh link from morning each time; the stored link can expire). */
-async function docPdf(orderId: string) {
-  const [o] = await db("/rest/v1/orders?id=eq." + encodeURIComponent(orderId) + "&select=number,morning_doc_id,morning_doc_number,morning_doc_url");
-  if (!o?.morning_doc_id) throw new UserError("להזמנה אין תעודת משלוח במורנינג");
-  let url: string | null = null;
-  try { const l = await morning("/documents/" + o.morning_doc_id + "/download/links"); url = l?.he || l?.origin || null; } catch { url = o.morning_doc_url; }
-  if (!url) url = o.morning_doc_url;
-  if (!url) throw new UserError("מורנינג לא החזיר קישור לתעודה");
-  const res = await fetch(url);
-  if (!res.ok) throw new UserError("לא הצלחנו להוריד את התעודה ממורנינג (" + res.status + ")");
-  return new Response(await res.arrayBuffer(), { headers: { ...cors, "Content-Type": "application/pdf",
-    "Content-Disposition": 'inline; filename="delivery-note-' + encodeURIComponent(o.morning_doc_number || o.number) + '.pdf"', "X-Doc-Url": url,
-    "Access-Control-Expose-Headers": "X-Doc-Url" } });
-}
-
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   let body: any;
   try { body = await req.json(); } catch { return json({ error: "בקשה לא תקינה" }, 400); }
   const cron = !!req.headers.get("x-cron-key") && ["sync_items", "sync_clients", "price_history"].includes(body?.action)
     && (await rpc("check_cron_key", { p_key: req.headers.get("x-cron-key") }).catch(() => false)) === true;
-  const role = roleOf(req);
-  if (body?.action === "doc_pdf" && (role === "admin" || role === "employee") && body.order_id) {
-    try { return await docPdf(String(body.order_id)); }
-    catch (e) { return json({ error: e instanceof UserError ? e.message : "שגיאה: " + (e as Error).message }, e instanceof UserError ? 400 : 500); }
-  }
-  if (!cron && role !== "admin") return json({ error: "פעולה למנהל בלבד" }, 403);
+  if (!cron && roleOf(req) !== "admin") return json({ error: "פעולה למנהל בלבד" }, 403);
   try {
     if (body.action === "test") { await morning("/clients/search", { page: 1, pageSize: 1 }); return json({ ok: true, sandbox: SANDBOX }); }
     if (body.action === "sync_clients") return json(await syncClients());

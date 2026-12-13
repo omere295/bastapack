@@ -369,7 +369,6 @@ label.btn.photo { display: inline-flex; cursor: pointer; }
 
 /* delivery note (תעודת משלוח) from morning */
 .chip.doclink { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
-.pdfview { width: 100%; height: min(70vh, 720px); border: 1px solid var(--line, #ddd); border-radius: 8px; background: #fff; margin: 8px 0; }
 .mact a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
 
 /* order form (07/12/2026): nothing spills out of the window, item rows as small boxes */

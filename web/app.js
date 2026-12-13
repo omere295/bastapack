@@ -650,7 +650,8 @@ const signed = (n, unit) => '<span dir="ltr">' + (n > 0 ? "+" : n < 0 ? "−" : 
 const pctText = (p) => (p == null ? "—" : '<span dir="ltr" class="' + (Math.abs(p) >= 10 ? "warnnum" : "") + '">' + (p > 0 ? "+" : p < 0 ? "−" : "") + fmt(Math.abs(p), 1) + "%</span>");
 function renderPrep() {
   const days = prepDays();
-  const day = ui.prepDay && days.includes(ui.prepDay) ? ui.prepDay : days[0];
+  // opens on today, or on the next day with orders when today has none (a Sunday, a holiday)
+  const day = ui.prepDay && days.includes(ui.prepDay) ? ui.prepDay : days.find((d) => live().some((o) => o.delivery_date === d)) || days[0];
   const split = setting("prep_split", true) !== false;
   const orders = live().filter((o) => o.delivery_date === day);
   const skip = new Set(D.products.filter((p) => p.sku === FEE_SKU).map((p) => p.id));
