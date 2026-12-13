@@ -15,7 +15,7 @@ Order matters. Steps marked **[owner]** need the owner at a keyboard in a servic
 
 ## 1. Repository
 
-1. Create the repo (public is required for free GitHub Pages; private works on paid plans) and push the full history: `git clone bastapack.bundle bastapack && cd bastapack && git remote set-url origin <new repo> && git push -u origin main`.
+1. Create the repo (public is required for free GitHub Pages; private works on paid plans) and push the full history: `git clone packbox.bundle packbox && cd packbox && git remote set-url origin <new repo> && git push -u origin main`.
 2. Settings → Pages → Source: **GitHub Actions**.
 3. Settings → Secrets and variables → Actions → Variables: `PAGES_ENABLED = true`.
 
