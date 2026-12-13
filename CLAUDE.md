@@ -17,6 +17,8 @@ The owner (Omer) has **no coding background**. Explain things in plain language,
 3. Check open change requests (rule below) and `select count(*) from orders where created_at > now() - interval '1 day'` to see the app is in use.
 4. Run the tests before the first change (`npm test`, `npm run test:ui` with `npm run serve`).
 
+If the session starts with just "Go" (a handoff to a new Claude account), do the four steps above, then also: compare the live database with the migrations (`list_migrations` shows 30; spot-check `select count(*) from pg_proc where pronamespace = 'public'::regnamespace` = 61) and the deployed function versions with `docs/OPERATIONS.md` §4, run the smoke tests in §5, and reply to the owner in a few plain lines: what is live, that you are ready, and the open items that need him (`docs/OPEN_ITEMS.md` §"Waiting on outside parties"). Do not change anything in this first reply unless an open change request is waiting and he agrees.
+
 ## Stack
 
 - **Front end:** `web/` — plain modern JavaScript modules, no build step and no npm packages (the build workspace cannot reach npm or CDNs). `web/app.js` holds the screens; `web/lib/` holds tested logic (`days.js`, `money.js`, `csv.js`) and the data layer (`backend.js` talks to Supabase over HTTPS; `demo-backend.js` is an in-memory copy with the same rules, used by `?demo` and the tests). Hosted with GitHub Pages from `web/` (see `.github/workflows/checks.yml`). PDFs open in a new browser tab (the device's own viewer: zoom, share, print) through signed links to the private Storage bucket `docs` (migration 0030): `openPdfTab()` in app.js opens the tab at once, then sends it to the link.

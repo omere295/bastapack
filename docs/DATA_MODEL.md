@@ -89,7 +89,7 @@ One row per delivered order: `delivered_at, actor, lat, lng, accuracy_m, distanc
 ## Settings and calendar
 
 ### `settings` (key → jsonb)
-Live keys (13/12/2026): `shop_address`, `timezone`, `route_end` (`shop`), `route_end_address`, `route_center_km` (default 4), `prep_split`, `eta_notify` (`false`), `eta_template` (`{name, status: APPROVED, text, checked_at}`), `waba_id`, `morning_items_synced`, `morning_clients_synced`. Staff read, admin write.
+Keys present on 13/12/2026: `shop_address`, `timezone`, `route_end` (`shop`), `eta_notify` (`false`), `eta_template` (`{name, status: APPROVED, text, reason, checked_at}`), `waba_id`, `morning_items_synced`, `morning_clients_synced`. Optional keys read with defaults when absent: `route_end_address`, `route_center_km` (4), `prep_split` (apart). Staff read, admin write.
 
 ### `holidays`
 `day` PK, `note`. Closed days (no deliveries or pickups).
@@ -109,7 +109,7 @@ Permission keys: `private, business (view), business_pack, prep, deliver, prices
 | `wa_pending` | One pending risky action per phone, waiting for "כן" (30-minute expiry) |
 | `wa_locks` | Per-phone lock so one person's messages are answered in order |
 | `assistant_memory` | Facts Emily was taught (`remember/forget`), optional `client_id`, soft delete |
-| `app_requests` | App changes requested through Emily after YES (status `open/done`, `note`) |
+| `app_requests` | App changes requested through Emily after YES (`status` open/done/declined, `note`, `done_at`) |
 
 ## Functions (public schema)
 
