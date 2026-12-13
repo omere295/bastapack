@@ -17,7 +17,7 @@ The owner (Omer) has **no coding background**. Explain things in plain language,
 3. Check open change requests (rule below) and `select count(*) from orders where created_at > now() - interval '1 day'` to see the app is in use.
 4. Run the tests before the first change (`npm test`, `npm run test:ui` with `npm run serve`).
 
-If the session starts with just "Go" (a handoff to a new Claude account), do the four steps above, then also: compare the live database with the migrations (`list_migrations` shows 30; spot-check `select count(*) from pg_proc where pronamespace = 'public'::regnamespace` = 61) and the deployed function versions with `docs/OPERATIONS.md` §4, run the smoke tests in §5, and reply to the owner in a few plain lines: what is live, that you are ready, and the open items that need him (`docs/OPEN_ITEMS.md` §"Waiting on outside parties"). Do not change anything in this first reply unless an open change request is waiting and he agrees.
+If the session starts with just "Go" (a handoff to a new Claude account) and comes with a handoff brief (`START_HERE.md`), the brief decides the first steps and overrides this paragraph. Without a brief, do the four steps above, then also: compare the live database with the migrations (`list_migrations` shows 30; spot-check `select count(*) from pg_proc where pronamespace = 'public'::regnamespace` = 61) and the deployed function versions with `docs/OPERATIONS.md` §4, run the smoke tests in §5, and reply to the owner in a few plain lines: what is live, that you are ready, and the open items that need him (`docs/OPEN_ITEMS.md` §"Waiting on outside parties"). Do not change anything in this first reply unless an open change request is waiting and he agrees.
 
 ## Stack
 
