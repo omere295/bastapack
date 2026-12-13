@@ -15,7 +15,7 @@ web/                    the app (GitHub Pages root)
   app.js                screens, state, event delegation
   lib/                  tested logic (days, money, csv, prep, route, users, dlist, pdf) and data layer (backend, demo-backend)
 supabase/
-  migrations/           0001–0030, applied in order; never edited after applying
+  migrations/           0001–0031, applied in order; never edited after applying
   functions/            Edge Functions; _shared/ holds logic shared with tests (and copies of web/lib money/users)
 integrations/           Gmail Apps Script that forwards order e-mails
 tests/                  node unit tests + Playwright walk-through of the demo

@@ -32,6 +32,7 @@ User management rules (`checkUserChange`, enforced in the `users` function): onl
 | wa-setup | off | `?key=` must equal `WHATSAPP_VERIFY_TOKEN` |
 | users | on | Caller resolved with `/auth/v1/user` (not just decoded); must be active with `users` |
 | docs | on | Caller resolved with `/auth/v1/user`; staff role |
+| backup | on | `x-cron-key` only (called from SQL by `backup_cron()`); its signed link gives the whole database to whoever holds it, so it goes only to the owner |
 
 ## Risky actions
 
@@ -42,7 +43,7 @@ User management rules (`checkUserChange`, enforced in the `users` function): onl
 ## Known accepted warnings
 
 - The Supabase advisor flags that staff can execute the `SECURITY DEFINER` order functions. Intended: each checks the caller's role.
-- The anon JWT and the project URL appear in migrations 0014/0015/0021 (`morning_cron`, `route_cron`, `wa_enqueue`) and in `web/config.js`. They are public by design.
+- The anon JWT and the project URL appear in migrations 0014/0015/0021/0031 (`morning_cron`, `route_cron`, `wa_enqueue`, `backup_cron`) and in `web/config.js`. They are public by design.
 
 ## Personal data held
 

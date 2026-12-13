@@ -34,15 +34,15 @@ Order matters. Steps marked **[owner]** need the owner at a keyboard in a servic
    OLD=hpfxgqsgshglaiwrtogb; NEW=<NEW_REF>
    grep -rl $OLD supabase web integrations | xargs sed -i "s/$OLD/$NEW/g"
    ```
-   and replace the old **anon JWT** (starts `eyJhbGci…`, appears in 0014 and 0021) with the new project's legacy anon JWT (Project Settings → API keys → Legacy). Replace `SUPABASE_PUBLISHABLE_KEY` in `web/config.js` with the new publishable key. Commit this as "Point the app at the new Supabase project". (Editing applied migrations is forbidden in normal work; for a brand-new project they have not been applied yet, so this is the one exception. Record it in DECISIONS.)
-4. Apply `supabase/migrations/0001…0030` **in order** (`supabase db push`, or the MCP `apply_migration` with the file name without `.sql` as the name). They create every table, function, trigger, policy, bucket, the Vault key `morning_cron_key`, settings defaults and all cron jobs. Extensions `pg_cron` and `pg_net` are enabled by the migrations.
+   and replace the old **anon JWT** (starts `eyJhbGci…`, appears in 0014, 0021 and 0031) with the new project's legacy anon JWT (Project Settings → API keys → Legacy). Replace `SUPABASE_PUBLISHABLE_KEY` in `web/config.js` with the new publishable key. Commit this as "Point the app at the new Supabase project". (Editing applied migrations is forbidden in normal work; for a brand-new project they have not been applied yet, so this is the one exception. Record it in DECISIONS.)
+4. Apply `supabase/migrations/0001…0031` **in order** (`supabase db push`, or the MCP `apply_migration` with the file name without `.sql` as the name). They create every table, function, trigger, policy, bucket, the Vault key `morning_cron_key`, settings defaults and all cron jobs. Extensions `pg_cron` and `pg_net` are enabled by the migrations.
 5. Edge Function secrets **[owner]** (Project Settings → Edge Functions → Secrets), names in `docs/SERVICES.md`. New values are generated in each service:
    - `INTAKE_SECRET`: any long random passphrase (same value goes into the Apps Script).
    - `MORNING_API_KEY_ID` / `MORNING_API_KEY_SECRET`: morning → Settings → Developer tools → API keys.
    - `GOOGLE_MAPS_API_KEY`: Google Cloud, Geocoding API + Routes API enabled; restrict the key to those two APIs.
    - `WHATSAPP_*`: Meta app (see §5).
    - `ANTHROPIC_API_KEY`: console.anthropic.com.
-6. Deploy the 8 Edge Functions with the `verify_jwt` values in `docs/OPERATIONS.md` §4 (`notedebug` can be skipped on a new project).
+6. Deploy the 9 Edge Functions with the `verify_jwt` values in `docs/OPERATIONS.md` §4 (`notedebug` can be skipped on a new project).
 7. Smoke tests: `docs/OPERATIONS.md` §5.
 
 ## 3. Data

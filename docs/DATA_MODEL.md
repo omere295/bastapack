@@ -1,6 +1,6 @@
 # Data model
 
-Source of truth: `supabase/migrations/0001…0030`. Snapshot verified against the live database on 13/12/2026: all 19 tables, 61 functions, 8 triggers (7 on public tables + `assign_app_role` on `auth.users`), 32 policies, 2 buckets and 7 cron jobs exist in the migrations, and every function body in the database equals its last definition in the migrations (three differ only by SQL comments, which `apply_migration` strips: `ingest_email`, `sync_morning_clients`, `set_out_of_stock`).
+Source of truth: `supabase/migrations/0001…0031`. Snapshot verified against the live database on 13/12/2026: all 19 tables, 61 functions (62 since 0031 added `backup_cron`), 8 triggers (7 on public tables + `assign_app_role` on `auth.users`), 32 policies, 2 buckets and 7 cron jobs exist in the migrations, and every function body in the database equals its last definition in the migrations (three differ only by SQL comments, which `apply_migration` strips: `ingest_email`, `sync_morning_clients`, `set_out_of_stock`).
 
 Extensions: `pgcrypto`, `uuid-ossp`, `pg_net`, `pg_cron`, `supabase_vault`, `pg_stat_statements`.
 Sequences: `business_order_seq` (B-1001…), `manual_order_seq` (manual private orders `M-501…`).
@@ -123,7 +123,7 @@ Intake: `ingest_email`, `mark_email_handled`.
 
 morning sync: `sync_morning_clients`, `sync_morning_items`, `morning_cron(action)`.
 
-Deliveries: `mark_picked_up(p_orders, p_undo)`, `mark_delivered(...)`, `unmark_delivered` (admin), `route_locked(day)`, `metres(lat,lng,lat,lng)`, `old_delivery_files()`, `route_cron(action)`, `eta_template_check()`.
+Deliveries: `mark_picked_up(p_orders, p_undo)`, `mark_delivered(...)`, `unmark_delivered` (admin), `route_locked(day)`, `metres(lat,lng,lat,lng)`, `old_delivery_files()`, `route_cron(action)`, `eta_template_check()`, `backup_cron()` (operator: full data backup, 0031).
 
 WhatsApp (service role only): `wa_create_order`, `wa_update_order`, `wa_cancel_order`, `wa_set_price`, `wa_set_price_mode`, `wa_add_alias`, `wa_set_client_address`, `wa_set_client_details`, `wa_log`, `wa_enqueue`, `wa_claim`, `wa_next`, `wa_release`, `wa_split`.
 
@@ -134,6 +134,7 @@ Trigger functions: `touch_updated_at`, `check_item_catalog`, `mark_address_manua
 | Bucket | Public | Limit | Content | Policies |
 | --- | --- | --- | --- | --- |
 | `deliveries` | no | 5 MB, jpeg/png/webp | Signature/photo of a delivery, deleted after 5 days | staff upload, admin read |
+| `backups` | no | 50 MB, json | Full data backups from the `backup` function (0031) | none (service role only) |
 | `docs` | no | 10 MB, pdf | `notes/<order id>.pdf` (morning notes), `exports/deliveries-<day>.pdf` | staff insert/update/read; opened by 1-hour signed links |
 
 ## Vault

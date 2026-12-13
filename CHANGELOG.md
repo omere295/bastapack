@@ -3,6 +3,7 @@
 User-visible changes by release date (Asia/Jerusalem). Migrations in brackets. The app is deployed continuously from `main`; there are no version numbers.
 
 ## 2026-12-13
+- Full data backups: `backup` function and private `backups` bucket; first backup taken before the project transfer [0031].
 - Handoff: engineering documentation in `docs/`, this changelog, `package.json` scripts, `.editorconfig`.
 - הכנה opens on the next day that has orders when today has none.
 - Removed unused code: morning `doc_pdf` action, `deliveryNote()` in the data layer, `.pdfview` styles; `notedebug` function retired (410).

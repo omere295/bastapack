@@ -54,9 +54,10 @@ With the Supabase MCP connector (what the original sessions used): `deploy_edge_
 | wa-setup | false | index.ts |
 | users | true | index.ts, ../_shared/users.js |
 | docs | true | index.ts |
+| backup | true | index.ts (called from SQL with the cron key) |
 | notedebug | true | index.ts (retired stub; delete when possible) |
 
-Versions live on 13/12/2026: email-intake 11, morning 22, route 15, whatsapp 23, wa-setup 6, users 2, docs 1, notedebug 3.
+Versions live on 13/12/2026: email-intake 11, morning 22, route 15, whatsapp 23, wa-setup 6, users 2, docs 1, backup 1, notedebug 3.
 
 ## 5. Smoke tests (from SQL, no secrets needed)
 
@@ -95,7 +96,8 @@ See ARCHITECTURE §4.3. Inspect: `select jobname, schedule, command from cron.jo
 
 ## 8. Data care
 
-- Backups: Supabase daily backups (per plan). Before risky migrations, export with `pg_dump` (Supabase CLI `supabase db dump`).
+- Backups: the organization is on the Free plan, which has no automatic backups. Take a full data backup before risky changes and before any transfer or cutover: `select public.backup_cron();`, wait ~20 s, then `select status_code, content from net._http_response where id = <id>;`. The answer holds the row counts and a 7-day signed link to `backups/<UTC time>.json` (all 19 public tables + the login list without passwords). Give the link only to the owner. With the CLI, `supabase db dump` is the alternative.
+- Restore from a backup file: on a database with migrations 0001–0031 applied, `set session_replication_role = replica;` then insert each table's rows in the file's `tables` order (e.g. `insert into public.orders select * from json_populate_recordset(null::public.orders, '<rows>')`), reset `business_order_seq` / `manual_order_seq`, and re-create the logins (same ids) before inserting `staff_users`.
 - Deleted orders: restorable for 3 days in "נמחקו לאחרונה", then purged.
 - Delivery proof files: deleted after 5 days.
 - `geocode_cache` can be cleared safely (addresses are looked up again).

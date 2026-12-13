@@ -22,7 +22,7 @@ State of this document: 13/12/2026, git `main` after migration 0030. Everything 
                        │   • Vault: `morning_cron_key`                             │
                        │   • Edge Functions (Deno):                                │
                        │       email-intake  morning  route  whatsapp  wa-setup    │
-                       │       users  docs  (notedebug = retired stub)             │
+                       │       users  docs  backup  (notedebug = retired)             │
                        └──┬─────────────┬──────────────┬──────────────┬───────────┘
                           │             │              │              │
           Gmail (Apps Script)   morning / Green   Google Maps     Meta WhatsApp
@@ -41,7 +41,7 @@ State of this document: 13/12/2026, git `main` after migration 0030. Everything 
 | `web/lib/*.js` | Pure, unit-tested logic shared by app, demo and (for some files) Edge Functions |
 | `web/lib/backend.js` | `SupabaseBackend`: the only module that talks to Supabase (REST, RPC, Storage, Functions, token refresh) |
 | `web/lib/demo-backend.js` | `DemoBackend`: in-memory twin with the same rules; used by `?demo` and the UI tests |
-| `supabase/migrations/0001…0030_*.sql` | The whole database, in order. Never edit an applied migration; add a new one |
+| `supabase/migrations/0001…0031_*.sql` | The whole database, in order. Never edit an applied migration; add a new one |
 | `supabase/functions/<name>/index.ts` | Edge Functions (Deno) |
 | `supabase/functions/_shared/*.js` | Code shared by functions; `money.js` and `users.js` are byte-identical copies of `web/lib/` (tests enforce it) |
 | `integrations/gmail-to-bastapack.gs` | Google Apps Script that forwards ClickEat order e-mails to `email-intake` |
@@ -100,6 +100,7 @@ Key rules enforced in SQL:
 | `wa-setup` | JWT off; `?key=<WHATSAPP_VERIFY_TOKEN>` | One-click: subscribe the WhatsApp Business Account to the app |
 | `users` | JWT, caller verified via `/auth/v1/user`; must have `users` permission | List/create/update/delete staff logins and permissions |
 | `docs` | JWT, staff | Copies a morning delivery note into Storage `docs/notes/<order>.pdf`, returns 1-hour signed link |
+| `backup` | x-cron-key (operator, from SQL `backup_cron()`) | Full data backup: every public table + login list as one JSON in the private `backups` bucket, 7-day signed link (0031) |
 | `notedebug` | — | Retired stub (returns 410). Safe to delete |
 
 ### 4.3 Scheduled jobs (pg_cron)
